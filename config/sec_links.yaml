@@ -1,0 +1,82 @@
+# Hand-curated supplier UEI -> SEC CIK links. Deliberately small and manual --
+# see README for why an automated UEI<->CIK crosswalk isn't attempted.
+#
+# CIKs verified against SEC's own authoritative mapping
+# (https://www.sec.gov/files/company_tickers.json), not guessed from memory.
+# UEIs verified as the DOMINANT contracting entity (by obligated value, from
+# the Day 2 ingested data) for each public parent company -- not an exhaustive
+# list of every legal-entity variant a company registers.
+#
+# Deliberately NOT linked: Raytheon's UEIs VTEWM5QSE598 and XSV6AZJ6SDJ7 show
+# conflicting parent_recipient_name across different award records ("Rockwell
+# Collins Australia Pty Limited" on some rows, "RTX Corporation" on others) --
+# exactly why parent_recipient_name is not trusted for automated resolution.
+# LWF3QUSCDNG1 is unambiguous (consistently parented to RTX Corporation) and is
+# linked below.
+
+links:
+  - uei: MMLKPW9JLX64
+    cik: 1571123
+    company_name: "Science Applications International Corp (SAIC)"
+    match_method: manual
+    confidence: 1.0
+  - uei: JCBMLGPE6Z71
+    cik: 1443646
+    company_name: "Booz Allen Hamilton Holding Corp"
+    match_method: manual
+    confidence: 1.0
+  - uei: KHK6E1JW9C15
+    cik: 1443646
+    company_name: "Booz Allen Hamilton Holding Corp (second registered UEI)"
+    match_method: manual
+    confidence: 1.0
+  - uei: G7LEFNAN9J74
+    cik: 1133421
+    company_name: "Northrop Grumman Corp"
+    match_method: manual
+    confidence: 1.0
+  - uei: SMNWM6HN79X5
+    cik: 40533
+    company_name: "General Dynamics Corp (via General Dynamics Information Technology)"
+    match_method: manual
+    confidence: 1.0
+  - uei: E7BEKJ4V9528
+    cik: 40533
+    company_name: "General Dynamics Corp (via Electric Boat Corporation)"
+    match_method: manual
+    confidence: 1.0
+  - uei: DT2KS3HH5FP5
+    cik: 1341439
+    company_name: "Oracle Corp (via Oracle Health Government Services)"
+    match_method: manual
+    confidence: 1.0
+  - uei: N3PBJAVNKF61
+    cik: 16058
+    company_name: "CACI International Inc"
+    match_method: manual
+    confidence: 1.0
+  - uei: LWF3QUSCDNG1
+    cik: 101829
+    company_name: "RTX Corp (via Raytheon Company)"
+    match_method: manual
+    confidence: 1.0
+  - uei: C47BNA8GM833
+    cik: 1467373
+    company_name: "Accenture plc (via Accenture Federal Services)"
+    match_method: manual
+    confidence: 1.0
+  - uei: CWM4UN76ZQW8
+    cik: 936468
+    company_name: "Lockheed Martin Corp"
+    match_method: manual
+    confidence: 1.0
+  - uei: G5H7HWC4L2R5
+    cik: 1501585
+    company_name: "Huntington Ingalls Industries Inc (via HII Mission Technologies)"
+    match_method: manual
+    confidence: 1.0
+  - uei: MDSWM6MB1BH7
+    cik: 1336920
+    company_name: "Leidos Holdings Inc"
+    match_method: manual
+    confidence: 1.0

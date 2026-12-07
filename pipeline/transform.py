@@ -1,0 +1,154 @@
+"""Transforms raw USAspending award payloads into the structured suppliers/
+agencies/contracts model. Entity resolution here is UEI exact match only --
+same UEI = same supplier, full confidence, no fuzzy matching. Different UEIs
+are never merged even when names look similar (e.g. this dataset has two
+distinct UEIs both legally named "BOOZ ALLEN HAMILTON INC" and two for
+"RAYTHEON COMPANY" -- each stays its own supplier row; see config/sec_links.yaml
+for how/whether each is linked to a public SEC filer).
+"""
+
+import logging
+
+import psycopg
+
+from config.logging import configure_logging
+from config.settings import settings
+
+logger = logging.getLogger(__name__)
+
+
+def _latest_raw_records(conn, source_name: str):
+    """One row per source_record_id: the most recently retrieved payload.
+    raw_records is append-only, so a record can have more than one row if
+    its payload changed between ingestion runs -- transform always works
+    from the latest version."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT DISTINCT ON (source_record_id) id, source_record_id, payload
+            FROM raw_records
+            WHERE source_name = %s
+            ORDER BY source_record_id, retrieved_at DESC
+            """,
+            (source_name,),
+        )
+        return cur.fetchall()
+
+
+def upsert_agency(conn, name: str, agency_code: str) -> str:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO agencies (name, agency_code)
+            VALUES (%s, %s)
+            ON CONFLICT (agency_code) DO UPDATE SET name = EXCLUDED.name
+            RETURNING agency_id
+            """,
+            (name, agency_code),
+        )
+        return cur.fetchone()[0]
+
+
+def upsert_supplier(conn, canonical_name: str, uei: str) -> str:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO suppliers (canonical_name, uei)
+            VALUES (%s, %s)
+            ON CONFLICT (uei) DO UPDATE SET canonical_name = EXCLUDED.canonical_name, updated_at = now()
+            RETURNING supplier_id
+            """,
+            (canonical_name, uei),
+        )
+        return cur.fetchone()[0]
+
+
+def transform_contract(conn, raw_id: int, payload: dict) -> bool:
+    """Returns True if a contract row was written, False if skipped for
+    missing required fields -- malformed-data handling, not a crash."""
+    recipient = payload.get("recipient") or {}
+    uei = recipient.get("recipient_uei")
+    name = recipient.get("recipient_name")
+    if not uei or not name:
+        logger.warning("skipping raw_record id=%s: missing recipient UEI/name", raw_id)
+        return False
+
+    awarding = payload.get("awarding_agency") or {}
+    toptier = awarding.get("toptier_agency") or {}
+    agency_name = toptier.get("name")
+    agency_code = toptier.get("code")
+    if not agency_name or not agency_code:
+        logger.warning("skipping raw_record id=%s: missing awarding agency", raw_id)
+        return False
+
+    source_award_id = payload.get("generated_unique_award_id")
+    if not source_award_id:
+        logger.warning("skipping raw_record id=%s: missing generated_unique_award_id", raw_id)
+        return False
+
+    naics = (payload.get("naics_hierarchy") or {}).get("base_code", {}).get("code")
+    psc = (payload.get("psc_hierarchy") or {}).get("base_code", {}).get("code")
+    pop = payload.get("period_of_performance") or {}
+
+    supplier_id = upsert_supplier(conn, name, uei)
+    agency_id = upsert_agency(conn, agency_name, agency_code)
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO contracts (
+                source_award_id, supplier_id, agency_id, naics_code, psc_code,
+                description, potential_value, obligated_value,
+                period_start, period_end, award_date, source_record_id
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (source_award_id) DO UPDATE SET
+                supplier_id = EXCLUDED.supplier_id,
+                agency_id = EXCLUDED.agency_id,
+                naics_code = EXCLUDED.naics_code,
+                psc_code = EXCLUDED.psc_code,
+                description = EXCLUDED.description,
+                potential_value = EXCLUDED.potential_value,
+                obligated_value = EXCLUDED.obligated_value,
+                period_start = EXCLUDED.period_start,
+                period_end = EXCLUDED.period_end,
+                award_date = EXCLUDED.award_date,
+                source_record_id = EXCLUDED.source_record_id
+            """,
+            (
+                source_award_id, supplier_id, agency_id, naics, psc,
+                payload.get("description"),
+                payload.get("base_and_all_options"),   # potential_value: the ceiling, not revenue
+                payload.get("total_obligation"),        # obligated_value: committed, not cash received
+                pop.get("start_date"), pop.get("end_date"),
+                payload.get("date_signed"),
+                raw_id,
+            ),
+        )
+    return True
+
+
+def run(source_name: str = "usaspending") -> dict:
+    conn = psycopg.connect(settings.database_url, autocommit=True)
+    rows = _latest_raw_records(conn, source_name)
+    transformed = 0
+    skipped = 0
+    try:
+        for raw_id, _source_record_id, payload in rows:
+            if transform_contract(conn, raw_id, payload):
+                transformed += 1
+            else:
+                skipped += 1
+    finally:
+        conn.close()
+    logger.info("transform complete: %d contracts written, %d skipped", transformed, skipped)
+    return {"transformed": transformed, "skipped": skipped}
+
+
+def main():
+    configure_logging()
+    run()
+
+
+if __name__ == "__main__":
+    main()

@@ -135,3 +135,90 @@ CREATE TABLE extracted_facts (
                                         CHECK (validation_status IN ('pending', 'validated', 'rejected')),
     created_at                           timestamptz NOT NULL DEFAULT now()
 );
+
+-- ---------------------------------------------------------------------------
+-- Analytics views (Day 3). Every metric here has one definition, used
+-- everywhere it's needed -- nothing downstream recomputes these differently.
+-- ---------------------------------------------------------------------------
+
+-- Per-supplier spend rollup.
+-- total_potential_value = sum of contract ceilings (incl. unexercised options).
+-- total_obligated_value  = sum of amounts actually obligated to date.
+-- NEITHER is revenue or cash received by the supplier -- both are government
+-- commitment figures. See README "Metric definitions".
+CREATE VIEW supplier_spend_summary AS
+SELECT
+    s.supplier_id,
+    s.canonical_name,
+    s.uei,
+    count(c.contract_id)                   AS award_count,
+    count(DISTINCT c.agency_id)             AS distinct_agencies,
+    coalesce(sum(c.potential_value), 0)     AS total_potential_value,
+    coalesce(sum(c.obligated_value), 0)     AS total_obligated_value
+FROM suppliers s
+LEFT JOIN contracts c ON c.supplier_id = s.supplier_id
+GROUP BY s.supplier_id, s.canonical_name, s.uei;
+
+-- Per-agency spend rollup, same value-definition caveats as above.
+CREATE VIEW agency_spend_summary AS
+SELECT
+    a.agency_id,
+    a.name,
+    a.agency_code,
+    count(c.contract_id)                   AS award_count,
+    count(DISTINCT c.supplier_id)           AS distinct_suppliers,
+    coalesce(sum(c.potential_value), 0)     AS total_potential_value,
+    coalesce(sum(c.obligated_value), 0)     AS total_obligated_value
+FROM agencies a
+LEFT JOIN contracts c ON c.agency_id = a.agency_id
+GROUP BY a.agency_id, a.name, a.agency_code;
+
+-- Supplier concentration per NAICS code, as the Herfindahl-Hirschman Index
+-- (HHI) on obligated-value share. Standard 0-10000 scale: sum of each
+-- supplier's percentage-share-squared. Textbook bands: <1500 unconcentrated,
+-- 1500-2500 moderately concentrated, >2500 highly concentrated. Computed
+-- from obligated_value (money actually committed), not potential_value.
+CREATE VIEW naics_concentration AS
+WITH naics_supplier_totals AS (
+    SELECT
+        c.naics_code,
+        c.supplier_id,
+        sum(c.obligated_value) AS supplier_obligated
+    FROM contracts c
+    WHERE c.naics_code IS NOT NULL AND c.obligated_value IS NOT NULL
+    GROUP BY c.naics_code, c.supplier_id
+),
+naics_totals AS (
+    SELECT naics_code, sum(supplier_obligated) AS naics_total
+    FROM naics_supplier_totals
+    GROUP BY naics_code
+)
+SELECT
+    t.naics_code,
+    n.naics_total          AS total_obligated_value,
+    count(*)               AS supplier_count,
+    round(sum(
+        power(100.0 * t.supplier_obligated / n.naics_total, 2)
+    ), 1)                  AS hhi
+FROM naics_supplier_totals t
+JOIN naics_totals n ON n.naics_code = t.naics_code
+WHERE n.naics_total > 0
+GROUP BY t.naics_code, n.naics_total;
+
+-- Award activity by agency, NAICS code, and calendar year of award_date --
+-- the base table for "which agencies are increasing spend in a category"
+-- questions. Year-over-year deltas are computed where needed (dashboard/
+-- assistant), not baked into this view, since "trend" depends on which
+-- years are being compared.
+CREATE VIEW agency_naics_year_activity AS
+SELECT
+    a.agency_id,
+    a.name                                   AS agency_name,
+    c.naics_code,
+    extract(YEAR FROM c.award_date)::int     AS award_year,
+    count(c.contract_id)                     AS award_count,
+    coalesce(sum(c.obligated_value), 0)      AS total_obligated_value
+FROM contracts c
+JOIN agencies a ON a.agency_id = c.agency_id
+WHERE c.award_date IS NOT NULL
+GROUP BY a.agency_id, a.name, c.naics_code, extract(YEAR FROM c.award_date);

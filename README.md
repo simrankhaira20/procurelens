@@ -61,7 +61,7 @@ schedule is tight) · 🗺️ architecturally supported, not built for the MVP
 |---|---|---|
 | 1 | Foundation — repo, Docker Compose, schema, config, logging, test scaffold | ✅ |
 | 2 | USAspending connector + ingestion | ✅ |
-| 3 | SEC EDGAR connector + structured model (suppliers/agencies/contracts) | ⏳ |
+| 3 | SEC EDGAR connector + structured model (suppliers/agencies/contracts) + analytics views | ✅ |
 | 4 | Document pipeline — chunking, local embeddings, pgvector retrieval | ⏳ |
 | 5 | Fact extraction + `LLMProvider` interface (Ollama + Claude) + tool definitions | ⏳ |
 | 6 | AI assistant (provider-agnostic) + Executive Overview / Supplier Intelligence pages | ⏳ |
@@ -81,6 +81,16 @@ entity-resolution crosswalk at scale. 🗺️
 - **`obligated_value`** — the amount actually obligated to date. Still not revenue: it's money
   committed by the government, not money received or recognized by the supplier.
 - Every dashboard figure states which of the two it's using.
+- **Known source data quality issue**: in 5 of 500 ingested contracts (1%), USAspending's own
+  `base_and_all_options` (our `potential_value`) is *lower* than `total_obligation` (our
+  `obligated_value`) — logically backwards for a ceiling. This is upstream data quality (agency
+  reporting, not a bug in this pipeline) and the raw values are preserved as-is rather than
+  "corrected," since correcting would mean guessing at a true number nobody here has. Analytics
+  built on `obligated_value` are unaffected; anything summing `potential_value` as a true ceiling
+  should know ~1% of rows won't actually bound their own obligated figure.
+- Supplier identity is resolved by exact UEI match only. Different UEIs are never merged even
+  when the registered name is identical — this dataset has two distinct UEIs both legally named
+  "BOOZ ALLEN HAMILTON INC" and stays as two separate supplier rows, by design.
 
 ## Model provider
 
@@ -131,6 +141,14 @@ Reads `config/demo_slice.yaml` (3 NAICS codes x 5 agencies x FY2023-2025, capped
 Safe to re-run: unchanged awards are deduplicated via `content_hash`, so re-running doesn't
 create duplicate rows. For a fast dev smoke run: `--max-awards-per-agency 5`.
 
+Then build the structured model and pull SEC filings for the linked public suppliers:
+
+```bash
+python -m pipeline.transform              # raw USAspending payloads -> suppliers/agencies/contracts
+python -m pipeline.link_sec_suppliers      # applies config/sec_links.yaml (hand-curated UEI -> CIK)
+python -m pipeline.run_ingest_sec_edgar    # fetches each linked company's latest 10-K
+```
+
 `pytest` includes integration tests that require the Postgres container to be up and healthy
 (`docker compose ps` should show it as `healthy`) — they verify the schema that actually
 applied, not just that `db/schema.sql` parses.
@@ -138,10 +156,11 @@ applied, not just that `db/schema.sql` parses.
 ## Repository layout
 
 ```
-db/schema.sql           single-schema DDL, applied automatically by docker-compose on first init
-config/                 settings (.env loading), logging, demo_slice.yaml (the bounded data scope)
-connectors/             base.py (shared retry/backoff/pacing) + usaspending.py; sec_edgar.py Day 3
-pipeline/                raw_store.py + run_tracking.py (shared by every connector) + CLI entrypoints
+db/schema.sql           single-schema DDL + analytics views, applied automatically on first init
+config/                 settings, logging, demo_slice.yaml (data scope), sec_links.yaml (SEC linkage)
+connectors/             base.py (shared retry/backoff/pacing), usaspending.py, sec_edgar.py
+pipeline/                ingest_runner.py (shared fetch/store/track loop), raw_store.py, run_tracking.py,
+                         transform.py (entity resolution), link_sec_suppliers.py, CLI entrypoints
 service/                 (Day 5+) SQL/vector-search queries + llm_provider.py (Ollama/Claude adapters)
 dashboard/                (Day 6+) Streamlit app, 4 pages
 mcp_server/                (Day 8, optional) 1-2 read-only MCP tools over service/

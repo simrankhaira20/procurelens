@@ -2,7 +2,7 @@
 
 Handoff doc for picking this project back up in a new session. Repo:
 https://github.com/simrankhaira20/procurelens (private). Last commit as of this
-checklist: `33bb578`. Hard deadline: 12 focused engineering days total.
+checklist: `e911912`. Hard deadline: 12 focused engineering days total.
 
 ## ✅ Done
 
@@ -43,7 +43,7 @@ checklist: `33bb578`. Hard deadline: 12 focused engineering days total.
 - [x] `pipeline/embeddings.py` — `BAAI/bge-small-en-v1.5`, 384-dim, L2-normalized
 - [x] `pipeline/documents.py` — extract→chunk→embed→persist orchestration
 - [x] `pipeline/retrieval.py` — pgvector cosine search, shared-CIK aware
-- [x] **Real data**: 11 documents → 3,023 chunks, all embedded, idempotent rerun proven
+- [x] **Real data**: 11 documents → 3,035 chunks, all embedded, idempotent rerun proven
 
 ### Day 5 — LLMProvider + AI tools + fact extraction
 - [x] `service/llm_provider.py` — `LLMProvider`/`OllamaProvider`/`ClaudeProvider`, verified Claude is never constructed when `MODEL_PROVIDER=ollama`
@@ -58,8 +58,15 @@ checklist: `33bb578`. Hard deadline: 12 focused engineering days total.
 - [x] Full tool-argument validation before SQL dispatch (`ToolArgumentError`)
 - [x] Malformed Ollama tool-call arguments handled safely (no crashes)
 
+### Final Day 4/5 edge-case fixes
+- [x] Overlap now survives the full oversized-paragraph fallback chain (sentence/word/hard-character), not just paragraph-level flushes — hard-character overlap clamped to `MAX_SAFE_WORD_CHARS // 4` to guarantee forward progress
+- [x] Sentence/word splitting preserves the REAL source separator (tab, double space) via capturing-group regex splits instead of silently normalizing to a fixed `" "` joiner — docstrings corrected to not overclaim exact reproduction where overlap duplication is intentional
+- [x] `pipeline/documents.py::_safe_passage_input()` re-validates `build_passage_input`'s actual output against `MAX_SEQ_TOKENS` before every embed call (not just trusting the fixed 40-token label reserve); falls back to body-only on overflow, raises loudly if even that's oversized
+- [x] Restored `test_text_before_first_heading_has_no_section_label` (dropped in an earlier rewrite) + preamble-retention and boilerplate-filtering tests
+- [x] Real corpus reprocessed: 3,035 chunks (up from 3,023), retrieval re-verified (similarity scores held/improved)
+
 ### Tests
-- [x] **208/208 passing** — 92 unit, 116 live-Postgres integration (all actually executed, not just written)
+- [x] **222/222 passing** — up from 208 (+14 new tests this pass), all actually executed, not just written
 
 ## ⏳ Not done yet
 
@@ -107,6 +114,6 @@ checklist: `33bb578`. Hard deadline: 12 focused engineering days total.
 cd ~/ai-market-intelligence
 docker compose up -d                          # bring Postgres back up
 source .venv/bin/activate
-pytest -q                                      # should show 208 passed
+pytest -q                                      # should show 222 passed
 git log --oneline -10                          # recent history
 ```

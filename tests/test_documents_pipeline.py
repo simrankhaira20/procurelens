@@ -173,3 +173,58 @@ def _chunk_count_for_cik(conn) -> int:
             (TEST_CIK,),
         )
         return cur.fetchone()[0]
+
+
+# --- PART (follow-up): final embedding-input guard, not just the fixed label reserve ---
+
+class TestSafePassageInput:
+    """_safe_passage_input validates build_passage_input's ACTUAL output
+    against the model's real MAX_SEQ_TOKENS, rather than only trusting
+    chunking.py's fixed LABEL_RESERVE_TOKENS margin. No DB needed -- pure
+    function, just the real tokenizer."""
+
+    def test_normal_label_and_body_pass_through_unmodified(self):
+        from pipeline.chunking import count_tokens
+        from pipeline.embeddings import build_passage_input
+
+        label = "Item 1A. Risk Factors"
+        body = "We face ordinary operational risks."
+        result = documents_module._safe_passage_input(label, body)
+        assert result == build_passage_input(label, body)
+        assert count_tokens(result) <= 512
+
+    def test_artificially_long_section_label_falls_back_to_body_only(self):
+        """A section_label far longer than anything chunking.py's
+        LABEL_RESERVE_TOKENS was sized for -- must not crash, must not
+        silently truncate, must fall back to the body alone."""
+        from pipeline.chunking import MAX_SEQ_TOKENS, count_tokens
+
+        artificially_long_label = "Item 1A. " + ("Extremely Verbose Risk Factor Heading Text " * 200)
+        body = "We face ordinary operational risks in our business."
+
+        assert count_tokens(artificially_long_label + "\n" + body) > MAX_SEQ_TOKENS  # confirm it's a real overflow
+
+        result = documents_module._safe_passage_input(artificially_long_label, body)
+
+        assert count_tokens(result) <= MAX_SEQ_TOKENS
+        assert result == body  # fell back to body-only, not a truncated hybrid
+
+    def test_fallback_result_is_still_embeddable(self):
+        """The fallback isn't just token-count-safe in theory -- it must
+        actually embed without the model's own truncation warning firing."""
+        from pipeline.embeddings import embed_passages
+
+        artificially_long_label = "Item 1A. " + ("Extremely Verbose Risk Factor Heading Text " * 200)
+        body = "We face ordinary operational risks in our business."
+        result = documents_module._safe_passage_input(artificially_long_label, body)
+        vectors = embed_passages([result])
+        assert len(vectors) == 1
+        assert len(vectors[0]) == 384
+
+    def test_body_alone_exceeding_the_limit_raises_rather_than_truncating(self):
+        """Simulates chunking.py's own guarantee being violated (a
+        chunk_text body that is itself already oversized) -- must raise a
+        clear error, never silently truncate it to fit."""
+        huge_body = "word " * 5000  # far beyond MAX_SEQ_TOKENS on its own
+        with pytest.raises(ValueError, match="exceeds MAX_SEQ_TOKENS"):
+            documents_module._safe_passage_input("Item 1A. Risk Factors", huge_body)

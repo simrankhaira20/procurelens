@@ -258,6 +258,27 @@ needing a hard split regardless of what `count_tokens` reports, while leaving no
 multi-word sentences (which can be far longer than 80 characters and still perfectly safe) to
 pack efficiently as before.
 
+**Overlap and separator fidelity, fixed in a follow-up pass**: the fallback chain above
+originally dropped overlap once it recursed past the paragraph level, and reassembled
+sentence/word pieces with a fixed `" "` joiner — silently normalizing whatever whitespace
+(a tab, a double space) actually separated them in the source. Both are fixed: every fallback
+level (sentence, word, *and* hard-character) now carries a modest overlap into the next piece
+— the hard-character level clamps its overlap to a quarter of `MAX_SAFE_WORD_CHARS` specifically
+because a full-sized overlap carried into an already-tight 80-char piece would leave little or
+no room for new content, risking near-zero forward progress (a regression test pins exactly
+that). Sentence/word splitting now captures the real separator with the split regex and keeps
+it attached to its unit, so concatenating pieces with `overlap_chars=0` reproduces the source
+byte-for-byte, tabs and double spaces included — a claim the previous docstring made without
+actually being true once a separator wasn't a plain single space.
+
+**The 40-token label reserve is a design-time budget, not the last line of defense.**
+`pipeline/documents.py`'s `_safe_passage_input()` re-validates `build_passage_input`'s actual
+output against the model's real `MAX_SEQ_TOKENS` before every embed call. If some future
+section heading is long enough to blow even that reserve, it falls back to the body alone
+(which chunking.py's own `HARD_MAX_TOKENS` already guarantees fits) rather than silently
+truncating anything — and if the body alone is somehow still oversized, that means chunking's
+own guarantee was violated, which raises loudly instead of being papered over.
+
 `pipeline/embeddings.py` wraps `sentence-transformers` for `BAAI/bge-small-en-v1.5` — 384-dim,
 L2-normalized vectors, loaded once per process. `build_passage_input()` embeds each chunk as
 **section heading + body** (skipping the prepend if the body already starts with the heading)

@@ -18,13 +18,43 @@ import psycopg
 
 from config.logging import configure_logging
 from config.settings import settings
-from pipeline.chunking import chunk_text
+from pipeline.chunking import MAX_SEQ_TOKENS, chunk_text, count_tokens
 from pipeline.embeddings import build_passage_input, embed_passages, to_pgvector_literal
 from pipeline.text_extraction import extract_text
 
 logger = logging.getLogger(__name__)
 
 MIN_EXTRACTED_TEXT_CHARS = 200  # below this, treat as "nothing usable", not a failure
+
+
+def _safe_passage_input(section_label, chunk_text_body: str) -> str:
+    """build_passage_input's output is validated against the model's REAL
+    max_seq_length here, directly -- not inferred from chunking.py's fixed
+    LABEL_RESERVE_TOKENS margin alone. That margin is correct for every
+    heading measured in the real corpus, but it's a design-time budget,
+    not a guarantee for an input nobody has seen yet; an abnormally long
+    section_label could still blow the real ceiling. If it does, this
+    falls back to the body alone -- which chunking.py's own HARD_MAX_TOKENS
+    enforcement already guarantees fits -- rather than silently truncating
+    anything. If even the body alone doesn't fit, that's chunking.py's own
+    guarantee being violated, which is raised loudly, not papered over."""
+    passage_input = build_passage_input(section_label, chunk_text_body)
+    if count_tokens(passage_input) <= MAX_SEQ_TOKENS:
+        return passage_input
+
+    logger.warning(
+        "build_passage_input exceeded MAX_SEQ_TOKENS (%d tokens, limit %d) for section_label=%r; "
+        "falling back to body-only embedding input for this chunk",
+        count_tokens(passage_input), MAX_SEQ_TOKENS, section_label,
+    )
+    if count_tokens(chunk_text_body) <= MAX_SEQ_TOKENS:
+        return chunk_text_body
+
+    raise ValueError(
+        f"chunk_text alone exceeds MAX_SEQ_TOKENS ({count_tokens(chunk_text_body)} tokens, "
+        f"limit {MAX_SEQ_TOKENS}) -- chunking.py's own HARD_MAX_TOKENS guarantee was violated; "
+        "refusing to silently truncate."
+    )
 
 
 def fetch_pending_documents(conn) -> list:
@@ -89,9 +119,10 @@ def process_document(conn, document: dict) -> dict:
     if not chunks:
         return {"status": "empty", "chunks": 0, "error": None}
 
-    # Embedding input includes the section heading (see embeddings.build_passage_input);
-    # chunk_text itself, stored below unchanged, stays body-only for display/evidence.
-    passage_inputs = [build_passage_input(c["section_label"], c["chunk_text"]) for c in chunks]
+    # Embedding input includes the section heading (see embeddings.build_passage_input),
+    # re-validated against the model's real token ceiling by _safe_passage_input before
+    # it's ever embedded; chunk_text itself, stored below unchanged, stays body-only.
+    passage_inputs = [_safe_passage_input(c["section_label"], c["chunk_text"]) for c in chunks]
     embeddings = embed_passages(passage_inputs)
     written = store_chunks(conn, document["document_id"], chunks, embeddings)
     return {"status": "processed", "chunks": written, "error": None}

@@ -19,9 +19,22 @@ tokenizer for this model -- see tests/test_chunking.py), including the
 Oversized paragraphs (a single paragraph exceeding the token budget) are
 split further: sentence boundaries first, then word boundaries, then --
 only if a single "word" itself has no whitespace to split on (e.g. a long
-unbroken digit run) -- a binary-searched hard character cut. Every
-character of the input is preserved across the returned pieces; nothing
-is ever silently truncated.
+unbroken digit run) -- a binary-searched hard character cut. No content
+is ever silently dropped or truncated -- but two things are worth being
+precise about, not overclaiming:
+
+  1. Adjacent pieces at every fallback level (sentence, word, AND hard
+     character) deliberately repeat a modest amount of text at the
+     boundary (overlap), carried forward for context. That is
+     intentional duplication, not data loss -- but it does mean naive
+     concatenation of all pieces is longer than the original, not
+     byte-equal to it.
+  2. Sentence/word splitting preserves the REAL original separator
+     (whatever whitespace actually appeared in the source -- a tab, a
+     double space, a single space) by capturing it with the split regex
+     and keeping it attached to its preceding unit, rather than
+     discarding it and rejoining with a fixed " " that would silently
+     normalize the source's actual whitespace.
 
 These budgets size chunk_text (the body) alone, but the model actually
 embeds build_passage_input()'s OUTPUT -- body + section heading (see
@@ -29,7 +42,9 @@ pipeline/embeddings.py). Measured against every real section heading in
 the Day 4/5 corpus, the longest costs ~27 tokens; LABEL_RESERVE_TOKENS
 reserves headroom for that so body-sized-to-HARD_MAX_TOKENS plus its
 heading still lands safely under MAX_SEQ_TOKENS, not merely under it by
-luck for today's data.
+luck for today's data. pipeline/documents.py still re-validates the
+actual final embedding input against MAX_SEQ_TOKENS before embedding --
+this reserve is a design-time budget, not the last line of defense.
 """
 
 import re
@@ -46,7 +61,11 @@ OVERLAP_CHARS = 300
 MIN_CHUNK_CHARS = 200  # drops isolated headings / near-empty fragments, not real short sections
 
 ITEM_HEADING_PATTERN = re.compile(r"(?im)^\s*item\s+\d{1,2}[a-z]?\.\s*[^\n]{0,120}")
-_SENTENCE_SPLIT_PATTERN = re.compile(r"(?<=[.!?])\s+")
+# Capturing groups: re.split keeps the matched separator as its own list
+# entry instead of discarding it, so the real source whitespace can be
+# re-attached exactly rather than normalized to a fixed joiner.
+_SENTENCE_SPLIT_PATTERN = re.compile(r"(?<=[.!?])(\s+)")
+_WHITESPACE_RUN_PATTERN = re.compile(r"(\s+)")
 
 _tokenizer = None
 _tokenizer_lock = threading.Lock()
@@ -89,6 +108,28 @@ def _split_into_sections(text: str) -> List[Tuple[Optional[str], str]]:
     return sections
 
 
+def _group_with_separators(parts: List[str]) -> List[str]:
+    """`parts` is the output of a capturing-group re.split: content and
+    separator alternate (parts[0], parts[2], ... are real text content;
+    parts[1], parts[3], ... are the EXACT original separator text between
+    them). Groups each content unit with its own real trailing separator
+    so packing downstream is plain string concatenation -- no normalized
+    stand-in joiner that would silently change the source's actual
+    whitespace (a tab or a double space, rejoined with a fixed " ", would
+    otherwise become indistinguishable from a single plain space)."""
+    grouped = []
+    i = 0
+    while i < len(parts):
+        if i + 1 < len(parts):
+            grouped.append(parts[i] + parts[i + 1])
+            i += 2
+        else:
+            if parts[i]:
+                grouped.append(parts[i])
+            i += 1
+    return grouped
+
+
 # BertTokenizerFast's WordPiece model has max_input_chars_per_word=100 (verified
 # against the real loaded tokenizer): any single unbroken "word" longer than
 # that collapses to one [UNK] token instead of being decomposed into subwords.
@@ -102,11 +143,19 @@ def _split_into_sections(text: str) -> List[Tuple[Optional[str], str]]:
 MAX_SAFE_WORD_CHARS = 80
 
 
-def _hard_character_split(text: str, max_tokens: int) -> List[str]:
+def _hard_character_split(text: str, max_tokens: int, overlap_chars: int = 0) -> List[str]:
     """Last resort: no sentence or word boundaries to split on (e.g. a
     long unbroken digit run). Binary-searches the longest prefix that
     still fits the token budget within the region where token counting is
-    reliable, then repeats on the remainder."""
+    reliable, then repeats on the remainder.
+
+    Overlap here is deliberately clamped well below MAX_SAFE_WORD_CHARS:
+    every piece is already capped tight (<= 80 chars), so carrying a
+    full-sized overlap into the next cut would leave little or no room
+    for genuinely new content, risking near-zero forward progress. A
+    small clamped overlap keeps the "modest overlap for context" intent
+    without that risk."""
+    effective_overlap = min(overlap_chars, MAX_SAFE_WORD_CHARS // 4) if overlap_chars else 0
     pieces = []
     remaining = text
     while remaining:
@@ -118,8 +167,11 @@ def _hard_character_split(text: str, max_tokens: int) -> List[str]:
                 lo = mid + 1
             else:
                 hi = mid - 1
-        pieces.append(remaining[:best])
+        piece = remaining[:best]
+        pieces.append(piece)
         remaining = remaining[best:]
+        if effective_overlap and remaining:
+            remaining = piece[-effective_overlap:] + remaining
     return pieces
 
 
@@ -139,42 +191,53 @@ def _is_oversized_unit(unit: str, max_tokens: int) -> bool:
     return " " not in unit and len(unit) > MAX_SAFE_WORD_CHARS
 
 
-def _pack_units_to_budget(units: List[str], max_tokens: int, joiner: str) -> List[str]:
+def _pack_units_to_budget(units: List[str], max_tokens: int, overlap_chars: int = 0) -> List[str]:
+    """`units` already carry their own real trailing separator (see
+    _group_with_separators), so packing is plain concatenation -- no
+    joiner that would normalize the source's actual whitespace. Adjacent
+    returned pieces share `overlap_chars` characters of trailing context
+    carried from the previous piece into the next, for the same reason
+    _split_long_section carries overlap across a paragraph flush."""
     pieces = []
     current = ""
     for unit in units:
-        candidate = f"{current}{joiner}{unit}" if current else unit
+        candidate = current + unit
         if not _is_oversized_unit(candidate, max_tokens):
             current = candidate
             continue
         if current:
             pieces.append(current)
-            current = ""
-        if _is_oversized_unit(unit, max_tokens):
-            pieces.extend(_split_oversized_text(unit, max_tokens))
+            tail = current[-overlap_chars:] if overlap_chars else ""
+            current = tail + unit
         else:
             current = unit
+        if _is_oversized_unit(current, max_tokens):
+            sub_pieces = _split_oversized_text(current, max_tokens, overlap_chars)
+            pieces.extend(sub_pieces[:-1])
+            current = sub_pieces[-1]
     if current:
         pieces.append(current)
     return pieces
 
 
-def _split_oversized_text(text: str, max_tokens: int = HARD_MAX_TOKENS) -> List[str]:
+def _split_oversized_text(text: str, max_tokens: int = HARD_MAX_TOKENS, overlap_chars: int = 0) -> List[str]:
     """Splits text into pieces each <= max_tokens: sentence boundaries
-    first, then word boundaries, then a hard character cut. Concatenating
-    the returned pieces reproduces the input exactly -- nothing dropped."""
+    first, then word boundaries, then a hard character cut -- at every
+    level, the real original separators are kept (not normalized) and
+    adjacent pieces share a modest overlap (not a claim of byte-exact
+    reproduction when overlap_chars > 0; see module docstring)."""
     if not _is_oversized_unit(text, max_tokens):
         return [text]
 
-    sentences = _SENTENCE_SPLIT_PATTERN.split(text)
-    if len(sentences) > 1:
-        return _pack_units_to_budget(sentences, max_tokens, joiner=" ")
+    sentence_units = _group_with_separators(_SENTENCE_SPLIT_PATTERN.split(text))
+    if len(sentence_units) > 1:
+        return _pack_units_to_budget(sentence_units, max_tokens, overlap_chars)
 
-    words = text.split(" ")
-    if len(words) > 1:
-        return _pack_units_to_budget(words, max_tokens, joiner=" ")
+    word_units = _group_with_separators(_WHITESPACE_RUN_PATTERN.split(text))
+    if len(word_units) > 1:
+        return _pack_units_to_budget(word_units, max_tokens, overlap_chars)
 
-    return _hard_character_split(text, max_tokens)
+    return _hard_character_split(text, max_tokens, overlap_chars)
 
 
 def _split_long_section(section_text: str, max_tokens: int, overlap_chars: int) -> List[str]:
@@ -196,9 +259,11 @@ def _split_long_section(section_text: str, max_tokens: int, overlap_chars: int) 
 
         # The paragraph itself (possibly with carried-over overlap) may
         # still be oversized -- split it further rather than looping
-        # forever or silently keeping an oversized buffer.
+        # forever or silently keeping an oversized buffer. overlap_chars
+        # is threaded through so a single oversized paragraph's own
+        # fallback split still carries overlap between ITS pieces too.
         if _is_oversized_unit(current, max_tokens):
-            pieces = _split_oversized_text(current, HARD_MAX_TOKENS)
+            pieces = _split_oversized_text(current, HARD_MAX_TOKENS, overlap_chars)
             chunks.extend(pieces[:-1])
             current = pieces[-1]
 

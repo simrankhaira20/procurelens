@@ -5,13 +5,18 @@ Two records per company: the filing history (submissions JSON) and the most
 recent 10-K's actual document text. Both are preserved verbatim in
 raw_records -- this connector only fetches and stores; chunking/embedding is
 Day 4's job.
+
+Failure reporting: a failed submissions fetch or a failed 10-K download each
+yield a FetchFailure (counted and recorded by ingest_runner) rather than being
+silently swallowed. A company simply having no 10-K on file is NOT a failure
+-- it's an expected, legitimate outcome and is not reported as one.
 """
 
 import logging
-from typing import Iterator, Optional
+from typing import Iterator, Optional, Union
 
 from config.settings import settings
-from connectors.base import BaseConnector, RawRecord
+from connectors.base import BaseConnector, FetchFailure, RawRecord
 
 logger = logging.getLogger(__name__)
 
@@ -33,35 +38,45 @@ class SECEdgarConnector(BaseConnector):
             )
         self.session.headers.update({"User-Agent": settings.sec_edgar_user_agent})
 
-    def fetch(self, run_config: dict) -> Iterator[RawRecord]:
+    def fetch(self, run_config: dict) -> Iterator[Union[RawRecord, FetchFailure]]:
         """run_config: {"ciks": [1336920, 1443646, ...]}"""
         for cik in run_config["ciks"]:
-            submissions = self._fetch_submissions(cik)
-            if submissions is None:
-                continue
+            try:
+                submissions = self._fetch_submissions_raw(cik)
+            except Exception as exc:
+                logger.warning("failed to fetch submissions for CIK=%s", cik, exc_info=True)
+                yield FetchFailure(source_record_id=f"CIK{cik}_submissions", error=f"CIK={cik}: {exc}")
+                continue  # can't look for a 10-K without the filing history
+
             yield RawRecord(source_record_id=f"CIK{cik}_submissions", payload=submissions)
 
             filing = self._most_recent_10k(submissions)
             if filing is None:
-                logger.warning("no 10-K found in filing history for CIK=%s", cik)
+                # Expected absence, not a failure -- e.g. a company that only
+                # files 10-Ks occasionally, or whose history doesn't include one.
+                logger.info("no 10-K found in filing history for CIK=%s", cik)
                 continue
 
-            document = self._fetch_filing_document(cik, filing)
-            if document is None:
+            try:
+                document = self._fetch_filing_document_raw(cik, filing)
+            except Exception as exc:
+                logger.warning(
+                    "failed to fetch 10-K document for CIK=%s accession=%s",
+                    cik, filing["accession_number"], exc_info=True,
+                )
+                yield FetchFailure(
+                    source_record_id=filing["accession_number"],
+                    error=f"CIK={cik} accession={filing['accession_number']}: {exc}",
+                )
                 continue
+
             yield RawRecord(source_record_id=filing["accession_number"], payload=document)
 
-    def _fetch_submissions(self, cik: int) -> Optional[dict]:
-        try:
-            response = self._request("GET", SUBMISSIONS_URL.format(cik=cik))
-        except Exception:
-            logger.warning("failed to fetch submissions for CIK=%s", cik, exc_info=True)
-            return None
-        try:
-            return response.json()
-        except ValueError:
-            logger.warning("malformed JSON in submissions for CIK=%s", cik)
-            return None
+    def _fetch_submissions_raw(self, cik: int) -> dict:
+        """Raises on any failure (network, HTTP, malformed JSON) -- fetch()
+        is responsible for turning that into a FetchFailure."""
+        response = self._request("GET", SUBMISSIONS_URL.format(cik=cik))
+        return response.json()
 
     @staticmethod
     def _most_recent_10k(submissions: dict) -> Optional[dict]:
@@ -79,14 +94,11 @@ class SECEdgarConnector(BaseConnector):
                 }
         return None
 
-    def _fetch_filing_document(self, cik: int, filing: dict) -> Optional[dict]:
+    def _fetch_filing_document_raw(self, cik: int, filing: dict) -> dict:
+        """Raises on any failure -- fetch() turns that into a FetchFailure."""
         accession_no_dashes = filing["accession_number"].replace("-", "")
         url = f"{ARCHIVES_BASE}/{cik}/{accession_no_dashes}/{filing['primary_document']}"
-        try:
-            response = self._request("GET", url)
-        except Exception:
-            logger.warning("failed to fetch 10-K document at %s", url, exc_info=True)
-            return None
+        response = self._request("GET", url)
         return {
             "cik": cik,
             "accession_number": filing["accession_number"],

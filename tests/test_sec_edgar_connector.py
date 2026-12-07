@@ -1,10 +1,15 @@
 """Unit tests for the SEC EDGAR connector. HTTP is mocked -- no network calls.
-Covers the two-record-per-company fetch shape and the required User-Agent."""
+Covers the two-record-per-company fetch shape, the required User-Agent, and
+-- the focus of this file -- that failures are reported as FetchFailure
+rather than silently skipped, while a company with no 10-K on file is NOT
+treated as a failure.
+"""
 
 from unittest.mock import Mock, patch
 
 import pytest
 
+from connectors.base import FetchFailure, RawRecord
 from connectors.sec_edgar import SECEdgarConnector
 
 
@@ -54,38 +59,90 @@ def test_fetch_yields_submissions_then_10k_document(connector):
     records = list(connector.fetch({"ciks": [320193]}))
 
     assert len(records) == 2
+    assert all(isinstance(r, RawRecord) for r in records)
     assert records[0].source_record_id == "CIK320193_submissions"
     assert records[1].source_record_id == "0000320193-24-000123"
     assert records[1].payload["html"] == "<html>10-K body</html>"
     assert records[1].payload["cik"] == 320193
 
 
-def test_fetch_skips_company_with_no_10k(connector):
+def test_company_with_no_10k_is_not_a_failure(connector):
+    """Expected absence of a 10-K must not be reported as a FetchFailure."""
     submissions_resp = Mock()
     submissions_resp.json.return_value = _submissions_without_10k()
     connector._request = Mock(return_value=submissions_resp)
 
-    records = list(connector.fetch({"ciks": [999999]}))
+    items = list(connector.fetch({"ciks": [999999]}))
 
-    assert len(records) == 1  # submissions only, no document record
-    assert records[0].source_record_id == "CIK999999_submissions"
+    assert len(items) == 1
+    assert isinstance(items[0], RawRecord)
+    assert items[0].source_record_id == "CIK999999_submissions"
+    assert not any(isinstance(i, FetchFailure) for i in items)
 
 
-def test_fetch_skips_company_whose_submissions_fetch_fails(connector):
+def test_failed_submissions_fetch_yields_fetch_failure_with_cik(connector):
     connector._request = Mock(side_effect=Exception("network error"))
 
-    records = list(connector.fetch({"ciks": [1]}))
+    items = list(connector.fetch({"ciks": [42]}))
 
-    assert records == []
+    assert len(items) == 1
+    assert isinstance(items[0], FetchFailure)
+    assert items[0].source_record_id == "CIK42_submissions"
+    assert "42" in items[0].error
 
 
-def test_fetch_continues_to_next_company_after_one_fails(connector):
+def test_failed_10k_document_download_yields_fetch_failure_with_accession(connector):
+    submissions_resp = Mock()
+    submissions_resp.json.return_value = _submissions_with_10k(accession="0000320193-24-000999")
+    connector._request = Mock(side_effect=[submissions_resp, Exception("timed out")])
+
+    items = list(connector.fetch({"ciks": [320193]}))
+
+    assert len(items) == 2
+    assert isinstance(items[0], RawRecord)  # submissions still succeeded
+    assert isinstance(items[1], FetchFailure)
+    assert items[1].source_record_id == "0000320193-24-000999"
+    assert "320193" in items[1].error
+    assert "0000320193-24-000999" in items[1].error
+
+
+def test_fetch_continues_to_next_company_after_a_failure(connector):
     submissions_resp = Mock()
     submissions_resp.json.return_value = _submissions_without_10k()
-
     connector._request = Mock(side_effect=[Exception("boom"), submissions_resp])
 
-    records = list(connector.fetch({"ciks": [1, 2]}))
+    items = list(connector.fetch({"ciks": [1, 2]}))
 
-    assert len(records) == 1
-    assert records[0].source_record_id == "CIK2_submissions"
+    assert len(items) == 2
+    assert isinstance(items[0], FetchFailure)
+    assert items[0].source_record_id == "CIK1_submissions"
+    assert isinstance(items[1], RawRecord)
+    assert items[1].source_record_id == "CIK2_submissions"
+
+
+def test_mixed_success_and_failure_across_three_companies(connector):
+    """One company fails outright, one has no 10-K, one fully succeeds --
+    exercises the three distinct outcomes in a single run."""
+    ok_submissions = Mock()
+    ok_submissions.json.return_value = _submissions_with_10k(accession="ACC-1")
+    doc_resp = Mock()
+    doc_resp.text = "<html>ok</html>"
+    no_10k_submissions = Mock()
+    no_10k_submissions.json.return_value = _submissions_without_10k()
+
+    connector._request = Mock(
+        side_effect=[
+            Exception("CIK 1 network failure"),  # company 1: submissions fail
+            no_10k_submissions,                   # company 2: submissions ok, no 10-K
+            ok_submissions,                        # company 3: submissions ok
+            doc_resp,                               # company 3: 10-K document ok
+        ]
+    )
+
+    items = list(connector.fetch({"ciks": [1, 2, 3]}))
+
+    failures = [i for i in items if isinstance(i, FetchFailure)]
+    records = [i for i in items if isinstance(i, RawRecord)]
+    assert len(failures) == 1
+    assert failures[0].source_record_id == "CIK1_submissions"
+    assert len(records) == 3  # company 2 submissions, company 3 submissions + 10-K

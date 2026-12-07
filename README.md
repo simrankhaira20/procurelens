@@ -91,6 +91,24 @@ entity-resolution crosswalk at scale. 🗺️
 - Supplier identity is resolved by exact UEI match only. Different UEIs are never merged even
   when the registered name is identical — this dataset has two distinct UEIs both legally named
   "BOOZ ALLEN HAMILTON INC" and stays as two separate supplier rows, by design.
+- **`fiscal_year`** in `agency_naics_year_activity` is the US federal fiscal year (Oct 1 - Sep
+  30), not the calendar year — an award dated 2023-10-15 is FY2024. Calendar year + 1 for an
+  Oct/Nov/Dec award_date, calendar year otherwise.
+- **Discovered scope caveat**: USAspending's `time_period` filter matches on award *activity*
+  within FY2023-2025, not on when the award was originally signed. 403 of the 500 ingested
+  contracts (81%) have an `award_date` (original signing) before FY2023 — some as early as 1998
+  — because an old award with a recent modification still matches the filter. This means
+  `agency_naics_year_activity`, grouped by the *original* award_date's fiscal year, will show
+  activity scattered across decades, not a clean FY2023-2025 comparison. Worth a decision before
+  building trend charts on top of it: group by a different date (e.g. the ingestion window) or
+  filter the view to FY2023-2025 explicitly. Not fixed here — found during the Day 1-3
+  reliability pass, out of that pass's scope.
+- **Concentration (HHI) methodology**: de-obligations can make a supplier's or an entire
+  category's net obligated total negative. A supplier netting to <= 0 within a NAICS has no
+  defensible "market share" and is excluded from both the numerator and denominator (not
+  zeroed-out-but-counted, not converted positive). If every supplier in a NAICS nets to <= 0,
+  the whole NAICS is omitted from `naics_concentration` rather than emitting a misleading or
+  divide-by-zero value.
 
 ## Model provider
 
@@ -160,7 +178,8 @@ db/schema.sql           single-schema DDL + analytics views, applied automatical
 config/                 settings, logging, demo_slice.yaml (data scope), sec_links.yaml (SEC linkage)
 connectors/             base.py (shared retry/backoff/pacing), usaspending.py, sec_edgar.py
 pipeline/                ingest_runner.py (shared fetch/store/track loop), raw_store.py, run_tracking.py,
-                         transform.py (entity resolution), link_sec_suppliers.py, CLI entrypoints
+                         transform.py (entity resolution), link_sec_suppliers.py, document_queries.py
+                         (documents-for-supplier via shared CIK), CLI entrypoints
 service/                 (Day 5+) SQL/vector-search queries + llm_provider.py (Ollama/Claude adapters)
 dashboard/                (Day 6+) Streamlit app, 4 pages
 mcp_server/                (Day 8, optional) 1-2 read-only MCP tools over service/

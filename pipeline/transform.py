@@ -5,6 +5,17 @@ are never merged even when names look similar (e.g. this dataset has two
 distinct UEIs both legally named "BOOZ ALLEN HAMILTON INC" and two for
 "RAYTHEON COMPANY" -- each stays its own supplier row; see config/sec_links.yaml
 for how/whether each is linked to a public SEC filer).
+
+Each record is processed in its own transaction (via conn.transaction(), which
+works even though the connection is otherwise in autocommit mode): a failure
+partway through one record's supplier/agency/contract writes rolls back only
+that record, not the whole run, and never leaves a half-written row behind.
+Two distinct failure buckets are tracked:
+  - `skipped`: a required business field is missing (recipient UEI, agency,
+    award ID) -- expected, validated, not an exception.
+  - `failed`: an unexpected exception (malformed date, bad numeric value,
+    unexpected payload shape, DB error) -- logged with both the raw_record_id
+    and source_record_id, and does not stop subsequent records.
 """
 
 import logging
@@ -15,6 +26,11 @@ from config.logging import configure_logging
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
+
+
+class SkippedRecord(Exception):
+    """Raised internally for a record missing a required business field --
+    caught and counted as `skipped`, never as `failed`."""
 
 
 def _latest_raw_records(conn, source_name: str):
@@ -64,27 +80,27 @@ def upsert_supplier(conn, canonical_name: str, uei: str) -> str:
 
 
 def transform_contract(conn, raw_id: int, payload: dict) -> bool:
-    """Returns True if a contract row was written, False if skipped for
-    missing required fields -- malformed-data handling, not a crash."""
+    """Writes one contract (+ its supplier/agency) inside the caller's
+    transaction. Returns True if written. Raises SkippedRecord for a missing
+    required field (caught by run() and counted as `skipped`); any other
+    exception (malformed date, bad numeric, DB error, ...) propagates and is
+    counted as `failed` by run()."""
     recipient = payload.get("recipient") or {}
     uei = recipient.get("recipient_uei")
     name = recipient.get("recipient_name")
     if not uei or not name:
-        logger.warning("skipping raw_record id=%s: missing recipient UEI/name", raw_id)
-        return False
+        raise SkippedRecord(f"raw_record id={raw_id}: missing recipient UEI/name")
 
     awarding = payload.get("awarding_agency") or {}
     toptier = awarding.get("toptier_agency") or {}
     agency_name = toptier.get("name")
     agency_code = toptier.get("code")
     if not agency_name or not agency_code:
-        logger.warning("skipping raw_record id=%s: missing awarding agency", raw_id)
-        return False
+        raise SkippedRecord(f"raw_record id={raw_id}: missing awarding agency")
 
     source_award_id = payload.get("generated_unique_award_id")
     if not source_award_id:
-        logger.warning("skipping raw_record id=%s: missing generated_unique_award_id", raw_id)
-        return False
+        raise SkippedRecord(f"raw_record id={raw_id}: missing generated_unique_award_id")
 
     naics = (payload.get("naics_hierarchy") or {}).get("base_code", {}).get("code")
     psc = (payload.get("psc_hierarchy") or {}).get("base_code", {}).get("code")
@@ -133,16 +149,30 @@ def run(source_name: str = "usaspending") -> dict:
     rows = _latest_raw_records(conn, source_name)
     transformed = 0
     skipped = 0
+    failed = 0
+    failures = []
     try:
-        for raw_id, _source_record_id, payload in rows:
-            if transform_contract(conn, raw_id, payload):
+        for raw_id, source_record_id, payload in rows:
+            try:
+                with conn.transaction():
+                    transform_contract(conn, raw_id, payload)
                 transformed += 1
-            else:
+            except SkippedRecord as exc:
                 skipped += 1
+                logger.warning(str(exc))
+            except Exception as exc:
+                failed += 1
+                logger.error(
+                    "failed to transform raw_record id=%s source_record_id=%s: %s",
+                    raw_id, source_record_id, exc,
+                )
+                failures.append({"raw_record_id": raw_id, "source_record_id": source_record_id, "error": str(exc)})
     finally:
         conn.close()
-    logger.info("transform complete: %d contracts written, %d skipped", transformed, skipped)
-    return {"transformed": transformed, "skipped": skipped}
+    logger.info(
+        "transform complete: %d written, %d skipped, %d failed", transformed, skipped, failed
+    )
+    return {"transformed": transformed, "skipped": skipped, "failed": failed, "failures": failures}
 
 
 def main():

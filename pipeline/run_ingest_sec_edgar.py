@@ -2,6 +2,13 @@
 
 Requires transform.py and link_sec_suppliers.py to have already run -- this
 reads CIKs from supplier_external_links, which only exist once suppliers do.
+
+Document rows are keyed by `cik`, not `supplier_id` (which stays NULL for
+every SEC-sourced document): a CIK can map to more than one supplier record
+(e.g. General Dynamics Information Technology and Electric Boat Corporation
+both file under CIK 40533), and arbitrarily picking one as "the" owner would
+silently misrepresent the other. See pipeline/document_queries.py for how
+Day 4+ resolves "documents for supplier X" correctly through this.
 """
 
 import argparse
@@ -25,38 +32,24 @@ def load_ciks(path: str) -> list:
     return sorted({entry["cik"] for entry in links})
 
 
-def _supplier_id_for_cik(conn, cik: int):
-    """KNOWN LIMITATION: when two suppliers share a CIK (e.g. General Dynamics
-    Information Technology and Electric Boat Corporation both link to GD's
-    CIK 40533 -- two legal entities, one SEC filer), the 10-K document row
-    attaches to only one of them (whichever this query returns first), not
-    both. documents.supplier_id is a single FK, so there's no "and also
-    relevant to" relationship today. Not fixed now because the actual
-    consumer -- Day 4+ document retrieval -- doesn't exist yet to design the
-    join against; worth revisiting there (e.g. resolving "documents for
-    supplier X" via supplier_external_links.cik rather than documents.supplier_id
-    directly) rather than guessing the right shape now."""
+def _has_linked_supplier(conn, cik: int) -> bool:
     with conn.cursor() as cur:
-        cur.execute("SELECT supplier_id FROM supplier_external_links WHERE cik = %s LIMIT 1", (str(cik),))
-        row = cur.fetchone()
-    return row[0] if row else None
+        cur.execute("SELECT 1 FROM supplier_external_links WHERE cik = %s LIMIT 1", (str(cik),))
+        return cur.fetchone() is not None
 
 
-def _record_document(conn, cik: int, payload: dict) -> None:
+def _record_document(conn, cik: int, raw_record_id, payload: dict) -> None:
+    """Idempotent via the real UNIQUE(sha256) constraint -- safe to rerun."""
     html = payload.get("html", "")
     sha256 = hashlib.sha256(html.encode("utf-8")).hexdigest()
-    supplier_id = _supplier_id_for_cik(conn, cik)
-    if supplier_id is None:
-        logger.warning("no supplier linked to CIK=%s -- run link_sec_suppliers first", cik)
-        return
     with conn.cursor() as cur:
         cur.execute(
             """
-            INSERT INTO documents (supplier_id, document_type, source_url, sha256)
-            SELECT %s, '10-K', %s, %s
-            WHERE NOT EXISTS (SELECT 1 FROM documents WHERE sha256 = %s)
+            INSERT INTO documents (cik, document_type, source_url, sha256, raw_record_id)
+            VALUES (%s, '10-K', %s, %s, %s)
+            ON CONFLICT (sha256) DO NOTHING
             """,
-            (supplier_id, payload.get("document_url"), sha256, sha256),
+            (str(cik), payload.get("document_url"), sha256, raw_record_id),
         )
 
 
@@ -65,10 +58,13 @@ def run(links_path: str = "config/sec_links.yaml") -> dict:
     connector = SECEdgarConnector()
     conn = psycopg.connect(settings.database_url, autocommit=True)
 
-    def on_record(record):
+    def on_record(record, raw_record_id):
         payload = record.payload
         if "accession_number" in payload and "html" in payload:  # a 10-K document, not the submissions list
-            _record_document(conn, payload["cik"], payload)
+            cik = payload["cik"]
+            if not _has_linked_supplier(conn, cik):
+                logger.warning("no supplier linked to CIK=%s -- run link_sec_suppliers first", cik)
+            _record_document(conn, cik, raw_record_id, payload)
 
     try:
         return run_ingestion(conn, connector, {"ciks": ciks}, on_record=on_record)

@@ -97,13 +97,24 @@ CREATE INDEX idx_contracts_award_date ON contracts (award_date);
 -- Document intelligence
 -- ---------------------------------------------------------------------------
 
+-- supplier_id is nullable BY DESIGN and stays NULL for every CIK-linked (SEC)
+-- document: a CIK can map to more than one supplier (e.g. General Dynamics
+-- Information Technology and Electric Boat Corporation both file under GD's
+-- CIK), and picking one of them as "the" owner would be arbitrary. `cik` is
+-- the real join key for these documents -- resolve "documents for supplier X"
+-- via supplier_external_links.cik, not documents.supplier_id. supplier_id
+-- remains available for a future document source that genuinely belongs to
+-- exactly one supplier with no ambiguity.
 CREATE TABLE documents (
     document_id     uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     supplier_id      uuid REFERENCES suppliers(supplier_id),
-    document_type     text NOT NULL,            -- '10-K' for the MVP
-    source_url          text,
-    sha256                text,
-    retrieved_at           timestamptz NOT NULL DEFAULT now()
+    cik               text,                     -- the real join key for SEC-sourced documents
+    document_type      text NOT NULL,            -- '10-K' for the MVP
+    source_url           text,
+    sha256                 text,
+    raw_record_id           bigint REFERENCES raw_records(id),  -- -> raw_records.payload.html
+    retrieved_at              timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (sha256)
 );
 
 CREATE TABLE document_chunks (
@@ -178,6 +189,21 @@ GROUP BY a.agency_id, a.name, a.agency_code;
 -- supplier's percentage-share-squared. Textbook bands: <1500 unconcentrated,
 -- 1500-2500 moderately concentrated, >2500 highly concentrated. Computed
 -- from obligated_value (money actually committed), not potential_value.
+--
+-- Negative-obligation methodology (de-obligations can make a supplier's or
+-- even a whole category's net obligated total negative or zero):
+--   - A supplier whose NET obligated total within a NAICS is <= 0 has no
+--     meaningful "market share" (a negative share has no percentage
+--     interpretation) and is EXCLUDED from that NAICS's numerator AND
+--     denominator -- not zeroed-out-but-counted, not converted to positive.
+--   - If every supplier in a NAICS nets to <= 0 (so there is no positive
+--     denominator to divide by), the whole NAICS code is EXCLUDED from this
+--     view rather than emitting a misleading or divide-by-zero HHI.
+--   - This means total_obligated_value here is the sum of only the
+--     POSITIVE-net suppliers, not the literal sum of every contract's
+--     obligated_value for that NAICS -- those two numbers can legitimately
+--     differ when de-obligations are present. See README "Concentration
+--     methodology".
 CREATE VIEW naics_concentration AS
 WITH naics_supplier_totals AS (
     SELECT
@@ -187,6 +213,7 @@ WITH naics_supplier_totals AS (
     FROM contracts c
     WHERE c.naics_code IS NOT NULL AND c.obligated_value IS NOT NULL
     GROUP BY c.naics_code, c.supplier_id
+    HAVING sum(c.obligated_value) > 0
 ),
 naics_totals AS (
     SELECT naics_code, sum(supplier_obligated) AS naics_total
@@ -205,20 +232,29 @@ JOIN naics_totals n ON n.naics_code = t.naics_code
 WHERE n.naics_total > 0
 GROUP BY t.naics_code, n.naics_total;
 
--- Award activity by agency, NAICS code, and calendar year of award_date --
--- the base table for "which agencies are increasing spend in a category"
+-- Award activity by agency, NAICS code, and US FEDERAL FISCAL YEAR of
+-- award_date (FY runs Oct 1 - Sep 30; e.g. an award dated 2023-10-15 is
+-- FY2024, not FY2023 -- calendar year + 1 for an Oct/Nov/Dec award_date).
+-- The base table for "which agencies are increasing spend in a category"
 -- questions. Year-over-year deltas are computed where needed (dashboard/
 -- assistant), not baked into this view, since "trend" depends on which
 -- years are being compared.
 CREATE VIEW agency_naics_year_activity AS
 SELECT
     a.agency_id,
-    a.name                                   AS agency_name,
+    a.name                                        AS agency_name,
     c.naics_code,
-    extract(YEAR FROM c.award_date)::int     AS award_year,
-    count(c.contract_id)                     AS award_count,
-    coalesce(sum(c.obligated_value), 0)      AS total_obligated_value
+    (CASE WHEN extract(MONTH FROM c.award_date) >= 10
+          THEN extract(YEAR FROM c.award_date) + 1
+          ELSE extract(YEAR FROM c.award_date)
+     END)::int                                    AS fiscal_year,
+    count(c.contract_id)                          AS award_count,
+    coalesce(sum(c.obligated_value), 0)           AS total_obligated_value
 FROM contracts c
 JOIN agencies a ON a.agency_id = c.agency_id
 WHERE c.award_date IS NOT NULL
-GROUP BY a.agency_id, a.name, c.naics_code, extract(YEAR FROM c.award_date);
+GROUP BY a.agency_id, a.name, c.naics_code,
+    (CASE WHEN extract(MONTH FROM c.award_date) >= 10
+          THEN extract(YEAR FROM c.award_date) + 1
+          ELSE extract(YEAR FROM c.award_date)
+     END);

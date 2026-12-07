@@ -1,13 +1,15 @@
 """Integration tests against the live Postgres container for the USAspending
 transform step. Covers correct potential_value/obligated_value mapping,
 UEI-based entity resolution (same UEI -> same supplier, never merged across
-different UEIs), and malformed/missing-field handling."""
+different UEIs), malformed/missing-field handling, and per-record transaction
+isolation (PRIORITY 5)."""
 
 import pytest
 from psycopg.types.json import Json
 
 from connectors.base import RawRecord
 from pipeline import transform
+from pipeline.transform import SkippedRecord
 
 SOURCE = "test_transform_source"
 
@@ -111,26 +113,27 @@ def test_different_uei_same_name_are_not_merged(db_conn, cleanup):
     # cleanup fixture deletes contracts before suppliers (FK order) -- no manual delete here.
 
 
-def test_missing_recipient_uei_is_skipped_not_fatal(db_conn, cleanup):
+def test_missing_recipient_uei_raises_skipped_record(db_conn, cleanup):
     bad_payload = _award_payload("TEST-AWARD-6", "TESTUEI006", "WHATEVER")
     bad_payload["recipient"] = {"recipient_name": "NO UEI HERE"}  # uei missing
     raw_id = _insert_raw(db_conn, "TEST-6", bad_payload)
 
-    result = transform.transform_contract(db_conn, raw_id, bad_payload)
+    with pytest.raises(SkippedRecord):
+        transform.transform_contract(db_conn, raw_id, bad_payload)
 
-    assert result is False
     with db_conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM contracts WHERE source_award_id = 'TEST-AWARD-6'")
         (count,) = cur.fetchone()
     assert count == 0
 
 
-def test_missing_awarding_agency_is_skipped_not_fatal(db_conn, cleanup):
+def test_missing_awarding_agency_raises_skipped_record(db_conn, cleanup):
     bad_payload = _award_payload("TEST-AWARD-7", "TESTUEI007", "SOME SUPPLIER")
     bad_payload["awarding_agency"] = {}
     raw_id = _insert_raw(db_conn, "TEST-7", bad_payload)
 
-    assert transform.transform_contract(db_conn, raw_id, bad_payload) is False
+    with pytest.raises(SkippedRecord):
+        transform.transform_contract(db_conn, raw_id, bad_payload)
 
 
 def test_run_processes_only_latest_version_of_changed_payload(db_conn, cleanup):
@@ -148,3 +151,66 @@ def test_run_processes_only_latest_version_of_changed_payload(db_conn, cleanup):
         (obligated,) = cur.fetchone()
     assert float(obligated) == 999.0
     assert result["transformed"] >= 1
+
+
+# --- PRIORITY 5: resilience to malformed records -----------------------------
+
+def test_run_counts_malformed_date_as_failed_not_skipped(db_conn, cleanup):
+    bad = _award_payload("TEST-AWARD-9", "TESTUEI009", "BAD DATE CO", date_signed="NOT-A-DATE")
+    _insert_raw(db_conn, "TEST-9", bad)
+
+    result = transform.run(source_name=SOURCE)
+
+    assert result["failed"] >= 1
+    assert any(f["source_record_id"] == "TEST-9" for f in result["failures"])
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM contracts WHERE source_award_id = 'TEST-AWARD-9'")
+        (count,) = cur.fetchone()
+    assert count == 0
+
+
+def test_run_counts_invalid_monetary_value_as_failed(db_conn, cleanup):
+    bad = _award_payload("TEST-AWARD-10", "TESTUEI010", "BAD MONEY CO", base_and_all_options="not-a-number")
+    _insert_raw(db_conn, "TEST-10", bad)
+
+    result = transform.run(source_name=SOURCE)
+
+    assert result["failed"] >= 1
+    assert any(f["source_record_id"] == "TEST-10" for f in result["failures"])
+
+
+def test_run_continues_processing_valid_records_after_a_failure(db_conn, cleanup):
+    """A malformed record anywhere in the batch must not prevent a
+    perfectly-valid record (inserted before OR after it) from being
+    transformed."""
+    bad = _award_payload("TEST-AWARD-11", "TESTUEI011", "BAD CO", date_signed="GARBAGE")
+    good = _award_payload("TEST-AWARD-12", "TESTUEI012", "GOOD CO")
+    _insert_raw(db_conn, "TEST-11", bad)
+    _insert_raw(db_conn, "TEST-12", good)
+
+    result = transform.run(source_name=SOURCE)
+
+    assert result["failed"] >= 1
+    assert result["transformed"] >= 1
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM contracts WHERE source_award_id = 'TEST-AWARD-12'")
+        (count,) = cur.fetchone()
+    assert count == 1  # the good record still landed despite the bad one failing
+
+
+def test_failed_record_does_not_leave_a_partial_supplier_row(db_conn, cleanup):
+    """The supplier upsert happens before the contract insert within the same
+    per-record transaction -- if the contract insert then fails (bad date),
+    the supplier upsert must roll back too, not persist as an orphan."""
+    bad = _award_payload(
+        "TEST-AWARD-13", "TESTUEI013ROLLBACK", "ROLLBACK CO", date_signed="NOT-A-REAL-DATE"
+    )
+    _insert_raw(db_conn, "TEST-13", bad)
+
+    result = transform.run(source_name=SOURCE)
+
+    assert result["failed"] >= 1
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM suppliers WHERE uei = 'TESTUEI013ROLLBACK'")
+        (count,) = cur.fetchone()
+    assert count == 0  # rolled back, not left dangling

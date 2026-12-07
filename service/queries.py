@@ -3,11 +3,35 @@ Every number here comes from a plain SQL query -- never from an LLM. This
 is the one place that rule is enforced: Day 6's assistant loop and the
 MCP server (Day 8, optional) both call into these same functions, so a
 metric is defined once and can't silently diverge between surfaces.
+
+Dataset scope: every aggregate/ranking function below returns a
+`dataset_scope` field. The ingested data is a bounded sample (3 NAICS
+codes x 5 agencies x FY2023-2025 filter, top ~100 awards by value per
+agency), not a comprehensive view of federal procurement -- see README
+"Discovered scope caveat". This is attached to the TOOL RESULT, not only
+documented in the README, specifically so the AI assistant (Day 6) sees
+it every time it calls one of these tools and can't present a ranking or
+concentration figure as if it covered the whole federal market.
 """
 
 from typing import Optional
 
 from pipeline.retrieval import search_chunks
+
+DATASET_SCOPE_NOTE = (
+    "Based on a bounded ingested sample (NAICS 541512/541330/541611, 5 agencies, "
+    "FY2023-2025 filter, up to ~100 awards by value per agency) -- not a comprehensive "
+    "federal procurement database. Rankings and concentration metrics reflect only this "
+    "sample, not the full federal market."
+)
+
+AWARD_DATE_CAVEAT = (
+    "award_date here is the contract's original signing date. USAspending's fiscal-year "
+    "filter at ingestion time matched on award ACTIVITY (including later modifications), "
+    "not only original signing -- some ingested contracts have an award_date well outside "
+    "FY2023-2025 as a result. This filter uses award_date as-is; it does not attempt to "
+    "reinterpret it as a modification/activity date."
+)
 
 
 def get_supplier_profile(conn, supplier_name: str) -> dict:
@@ -50,8 +74,12 @@ def get_supplier_profile(conn, supplier_name: str) -> dict:
         "cik_links": ciks,
         "award_count": award_count,
         "distinct_agencies": distinct_agencies,
+        # Kept as two separate measures on purpose: potential_value is the
+        # contract ceiling, obligated_value is what's actually committed --
+        # neither is revenue or cash received. See README "Metric definitions".
         "total_potential_value": float(potential),
         "total_obligated_value": float(obligated),
+        "dataset_scope": DATASET_SCOPE_NOTE,
     }
 
 
@@ -85,12 +113,16 @@ def get_contract_spend(
         cur.execute(sql, params)
         award_count, potential, obligated = cur.fetchone()
 
-    return {
+    result = {
         "filters": {"naics_code": naics_code, "agency_name": agency_name, "fiscal_year": fiscal_year},
         "award_count": award_count,
         "total_potential_value": float(potential),
         "total_obligated_value": float(obligated),
+        "dataset_scope": DATASET_SCOPE_NOTE,
     }
+    if fiscal_year is not None:
+        result["date_semantics_caveat"] = AWARD_DATE_CAVEAT
+    return result
 
 
 def get_top_suppliers(
@@ -126,6 +158,11 @@ def get_top_suppliers(
             {"canonical_name": r[0], "uei": r[1], "total_obligated_value": float(r[2]), "award_count": r[3]}
             for r in rows
         ],
+        "dataset_scope": DATASET_SCOPE_NOTE,
+        "ranking_caveat": (
+            "This ranks suppliers within the bounded ingested sample only -- it is not a "
+            "comprehensive ranking of federal contractors."
+        ),
     }
 
 
@@ -146,6 +183,7 @@ def get_supplier_concentration(conn, naics_code: str) -> dict:
                 "or every supplier's net obligated value nets to zero or negative (see README "
                 "'Concentration (HHI) methodology')."
             ),
+            "dataset_scope": DATASET_SCOPE_NOTE,
         }
 
     total, supplier_count, hhi = row
@@ -158,6 +196,12 @@ def get_supplier_concentration(conn, naics_code: str) -> dict:
         "supplier_count": supplier_count,
         "hhi": hhi,
         "concentration_band": band,
+        "dataset_scope": DATASET_SCOPE_NOTE,
+        "concentration_caveat": (
+            "HHI is computed over the bounded ingested sample for this NAICS code, not the "
+            "entire federal market for it -- a small sample size can itself produce an "
+            "artificially high HHI even in a genuinely competitive market."
+        ),
     }
 
 
@@ -187,3 +231,35 @@ def search_supplier_documents(
             for r in results
         ],
     }
+
+
+def get_extracted_facts_for_document(conn, document_id) -> list:
+    """Read helper for Day 6+: every extracted fact for a document, joined
+    with its source chunk's section_label and chunk_text so the dashboard
+    can display the evidence alongside the fact without a second lookup.
+    Not registered as an LLM-callable tool (no new tool was requested) --
+    this is forward-looking plumbing for the dashboard, same spirit as
+    pipeline/document_queries.py's documents_for_supplier.
+
+    LIMITATION, always true of this data: each fact is grounded in ONE
+    selected excerpt (pipeline.fact_extraction.pick_source_chunk), not a
+    full-document analysis -- see that module's docstring. A returned
+    fact_class='extracted_fact' means the model found that risk factor
+    named in the excerpt; it is not independently verified by anything
+    other than the model having read that one excerpt.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT ef.fact_id, ef.fact_class, ef.fact_type, ef.fact_value, ef.validation_status,
+                   ef.chunk_id, dc.section_label, dc.chunk_text, d.source_url
+            FROM extracted_facts ef
+            JOIN document_chunks dc ON dc.chunk_id = ef.chunk_id
+            JOIN documents d ON d.document_id = ef.document_id
+            WHERE ef.document_id = %s
+            ORDER BY ef.fact_type, ef.fact_id
+            """,
+            (document_id,),
+        )
+        columns = [desc[0] for desc in cur.description]
+        return [dict(zip(columns, row)) for row in cur.fetchall()]

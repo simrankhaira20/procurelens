@@ -143,15 +143,34 @@ are provider-agnostic): `get_supplier_profile`, `get_contract_spend`, `get_top_s
 `get_supplier_concentration`, `search_supplier_documents`. Every one is backed by a plain SQL
 query in `service/queries.py` — the model picks which tool to call and interprets the
 structured result; it never computes a number itself. `service/tools.call_tool(conn, name,
-arguments)` dispatches by name; the Day 6 assistant loop and the optional Day 8 MCP server both
-call into these same functions, so a metric can't silently diverge between surfaces.
+arguments)` validates arguments (non-blank required strings, correctly-typed optional filters,
+`top_n`/`top_k` bounded to 1-50, rejecting bools-as-ints) *before* dispatching, then routes by
+name; the Day 6 assistant loop and the optional Day 8 MCP server both call into these same
+functions, so a metric can't silently diverge between surfaces. Arguments are model-generated
+and therefore untrusted — `ToolArgumentError` is raised for anything invalid, and every query
+in `service/queries.py` stays parameterized regardless (no argument is ever interpolated into
+SQL text).
+
+**Dataset-scope disclosure is in the tool results, not only this README.** `get_contract_spend`,
+`get_top_suppliers`, `get_supplier_concentration`, and `get_supplier_profile` all return a
+`dataset_scope` field stating plainly that the ingested data is a bounded sample, not a
+comprehensive federal procurement database — so the Day 6 assistant sees this on every call,
+not just a reader of this file. `get_contract_spend` additionally returns a
+`date_semantics_caveat` whenever `fiscal_year` is used, since the filter runs on `award_date`
+(original signing) while USAspending's own ingestion-time filter matched on award *activity*
+— the two aren't the same thing, and the result says so rather than quietly conflating them.
 
 `pipeline/fact_extraction.py` extracts a small, fixed set of facts per document — 2-4 named
 risk factors (`fact_class='extracted_fact'`, literally stated in the source excerpt) plus one
 synthesized risk summary (`fact_class='model_interpretation'`) — via `get_provider()`, so it
 runs on Ollama at zero cost by default. No confidence score is stored: neither provider gives
 a calibrated signal in this MVP, and fabricating one would break the same "don't invent
-numbers" rule the rest of this project follows.
+numbers" rule the rest of this project follows. Every fact keeps its source `chunk_id`, and
+`service/queries.get_extracted_facts_for_document()` joins that back to the chunk's
+`section_label`/`chunk_text` for Day 6's dashboard to display as evidence — but each fact is
+grounded in exactly ONE selected excerpt per document (`pick_source_chunk`), not a
+full-document analysis; `fact_class='extracted_fact'` means the model found that risk factor
+named in the excerpt it was shown, not that it's independently verified.
 
 ## Local setup
 
@@ -219,16 +238,34 @@ BeautifulSoup's default `get_text()` to garble into the output.
 1A. Risk Factors", ...) as the real section boundaries, then further splits an oversized
 section by paragraph with modest overlap. **Chunk size deviates from the commonly-cited
 800-1,200 token guidance on purpose**: `BAAI/bge-small-en-v1.5` has a hard 512-token
-`max_seq_length`, verified directly against the loaded model. A 1,000-token chunk would be
-silently truncated by the embedding model at roughly the halfway point — the stored
-`chunk_text` would still be the full chunk, but its embedding would only represent the first
-half. Measured empirically against the real extracted text with the actual tokenizer
-(~5.3 chars/token for this content), chunks target 2,600 characters (~490 tokens) — the
-largest size that stays safely under the model's real ceiling.
+`max_seq_length`, verified directly against the loaded model. Sizing is by **exact token
+count** (the model's own tokenizer, including `[CLS]`/`[SEP]`), not character count — an
+initial char-based estimate (~5.3 chars/token for plain prose) turned out unsafe for
+financial text: a real dollar figure like `$1,234,567,890.12` tokenizes at ~2.4 chars/token,
+less than half the prose estimate. Chunk bodies target 400 tokens (hard ceiling 460), leaving
+40 tokens of reserved headroom for the section heading `build_passage_input` prepends at embed
+time (see below) — verified against every real heading in the corpus (longest costs ~27
+tokens) that body + heading always lands under 512.
+
+Oversized paragraphs fall back through sentence boundaries, then word boundaries, then a hard
+character cut — and that fallback chain had to account for a real tokenizer quirk, not just
+length: BERT's WordPiece has `max_input_chars_per_word=100`, so an unbroken run (no whitespace)
+past 100 characters collapses to a single `[UNK]` token. That makes naive token counting
+*non-monotonic* — a 6,000-character digit blob reports just 3 tokens, deceptively "fitting" a
+440-token budget while actually losing almost all its information to one `[UNK]`. The
+oversized-unit check (`_is_oversized_unit`) treats any unbroken run over 80 characters as
+needing a hard split regardless of what `count_tokens` reports, while leaving normal
+multi-word sentences (which can be far longer than 80 characters and still perfectly safe) to
+pack efficiently as before.
 
 `pipeline/embeddings.py` wraps `sentence-transformers` for `BAAI/bge-small-en-v1.5` — 384-dim,
-L2-normalized vectors, loaded once per process. Passages are embedded as-is; queries get bge's
-recommended retrieval instruction prefix (its documented asymmetric usage).
+L2-normalized vectors, loaded once per process. `build_passage_input()` embeds each chunk as
+**section heading + body** (skipping the prepend if the body already starts with the heading)
+so the vector reflects topic context the body text alone might not restate — proven in
+`tests/test_embeddings.py` with a generic sentence that measurably ranks differently depending
+on which heading it's embedded under. The stored/displayed `chunk_text` is never altered by
+this; only the string handed to the model differs. Queries still get bge's recommended
+retrieval instruction prefix, unchanged from Day 4.
 
 `pipeline/retrieval.py` does pgvector cosine-distance search over `document_chunks`, with an
 optional `supplier_id` filter resolved through `supplier_external_links.cik` — the same join as

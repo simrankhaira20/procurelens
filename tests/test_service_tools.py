@@ -6,7 +6,7 @@ ranking/ambiguity assertions."""
 import pytest
 
 from service import queries
-from service.tools import TOOL_SCHEMAS, call_tool
+from service.tools import MAX_RESULT_LIMIT, TOOL_SCHEMAS, ToolArgumentError, call_tool
 
 
 # --- TOOL_SCHEMAS structure ----------------------------------------------------
@@ -168,3 +168,161 @@ def test_search_supplier_documents_unknown_supplier_returns_not_found(db_conn):
 def test_call_tool_dispatches_search_supplier_documents(db_conn):
     result = call_tool(db_conn, "search_supplier_documents", {"query": "cybersecurity risk", "top_k": 2})
     assert len(result["results"]) <= 2
+
+
+# --- PART B.4: dataset-scope disclosure in tool results, not only the README ---
+
+def test_get_supplier_profile_includes_dataset_scope(db_conn):
+    result = queries.get_supplier_profile(db_conn, "ACCENTURE FEDERAL")
+    assert "bounded ingested sample" in result["dataset_scope"]
+
+
+def test_get_contract_spend_includes_dataset_scope(db_conn):
+    result = queries.get_contract_spend(db_conn)
+    assert "bounded ingested sample" in result["dataset_scope"]
+
+
+def test_get_contract_spend_with_fiscal_year_includes_date_semantics_caveat(db_conn):
+    result = queries.get_contract_spend(db_conn, fiscal_year=2024)
+    assert "date_semantics_caveat" in result
+    assert "award_date" in result["date_semantics_caveat"]
+
+
+def test_get_contract_spend_without_fiscal_year_omits_date_caveat(db_conn):
+    result = queries.get_contract_spend(db_conn)
+    assert "date_semantics_caveat" not in result
+
+
+def test_get_top_suppliers_includes_dataset_scope_and_ranking_caveat(db_conn):
+    result = queries.get_top_suppliers(db_conn, top_n=3)
+    assert "bounded ingested sample" in result["dataset_scope"]
+    assert "ranking_caveat" in result
+
+
+def test_get_supplier_concentration_includes_dataset_scope(db_conn):
+    result = queries.get_supplier_concentration(db_conn, "541512")
+    assert "bounded ingested sample" in result["dataset_scope"]
+    assert "concentration_caveat" in result
+
+
+def test_get_supplier_concentration_not_found_still_includes_dataset_scope(db_conn):
+    result = queries.get_supplier_concentration(db_conn, "999999")
+    assert "dataset_scope" in result
+
+
+def test_potential_and_obligated_value_remain_separate_measures(db_conn):
+    """PART B.4 explicitly requires this is preserved, not collapsed while
+    adding the scope disclosure."""
+    result = queries.get_supplier_profile(db_conn, "ACCENTURE FEDERAL")
+    assert "total_potential_value" in result
+    assert "total_obligated_value" in result
+    assert result["total_potential_value"] != result["total_obligated_value"]
+
+
+# --- PART B.5: fact provenance -- chunk_id traceability, section + excerpt join ---
+
+def test_get_extracted_facts_for_document_joins_section_and_excerpt(db_conn):
+    """Exercises the real demo corpus end to end: insert one fact against
+    a real chunk, confirm the join surfaces its section_label/chunk_text/
+    source_url -- what Day 6's dashboard needs to show evidence alongside
+    a fact."""
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT document_id, chunk_id, section_label FROM document_chunks LIMIT 1")
+        document_id, chunk_id, section_label = cur.fetchone()
+        cur.execute(
+            "INSERT INTO extracted_facts (document_id, chunk_id, fact_class, fact_type, fact_value) "
+            "VALUES (%s, %s, 'extracted_fact', 'named_risk_factor', 'test provenance risk') RETURNING fact_id",
+            (document_id, chunk_id),
+        )
+        fact_id = cur.fetchone()[0]
+    try:
+        facts = queries.get_extracted_facts_for_document(db_conn, document_id)
+        match = next(f for f in facts if f["fact_id"] == fact_id)
+        assert match["chunk_id"] == chunk_id
+        assert match["section_label"] == section_label
+        assert match["chunk_text"]  # the actual excerpt is present
+        assert match["source_url"]
+        assert match["validation_status"] == "pending"  # never auto-validated
+    finally:
+        with db_conn.cursor() as cur:
+            cur.execute("DELETE FROM extracted_facts WHERE fact_id = %s", (fact_id,))
+
+
+# --- PART B.6: tool argument validation -- blank/missing/wrong-type/out-of-range ---
+
+def test_call_tool_rejects_missing_required_string(db_conn):
+    with pytest.raises(ToolArgumentError):
+        call_tool(db_conn, "get_supplier_profile", {})
+
+
+def test_call_tool_rejects_blank_required_string(db_conn):
+    with pytest.raises(ToolArgumentError):
+        call_tool(db_conn, "get_supplier_profile", {"supplier_name": "   "})
+
+
+def test_call_tool_rejects_wrong_type_for_required_string(db_conn):
+    with pytest.raises(ToolArgumentError):
+        call_tool(db_conn, "get_supplier_concentration", {"naics_code": 541512})  # int, not str
+
+
+def test_call_tool_rejects_blank_optional_string(db_conn):
+    with pytest.raises(ToolArgumentError):
+        call_tool(db_conn, "get_contract_spend", {"agency_name": ""})
+
+
+def test_call_tool_rejects_wrong_type_for_optional_int(db_conn):
+    with pytest.raises(ToolArgumentError):
+        call_tool(db_conn, "get_top_suppliers", {"top_n": "five"})
+
+
+def test_call_tool_rejects_negative_top_n(db_conn):
+    with pytest.raises(ToolArgumentError):
+        call_tool(db_conn, "get_top_suppliers", {"top_n": -1})
+
+
+def test_call_tool_rejects_zero_top_n(db_conn):
+    with pytest.raises(ToolArgumentError):
+        call_tool(db_conn, "get_top_suppliers", {"top_n": 0})
+
+
+def test_call_tool_rejects_excessive_top_n(db_conn):
+    with pytest.raises(ToolArgumentError):
+        call_tool(db_conn, "get_top_suppliers", {"top_n": MAX_RESULT_LIMIT + 1})
+
+
+def test_call_tool_accepts_top_n_at_the_max_boundary(db_conn):
+    result = call_tool(db_conn, "get_top_suppliers", {"top_n": MAX_RESULT_LIMIT})
+    assert len(result["suppliers"]) <= MAX_RESULT_LIMIT
+
+
+def test_call_tool_rejects_bool_as_int_for_top_k(db_conn):
+    """bool is technically an int subclass in Python -- must not sneak
+    through an isinstance(value, int) check."""
+    with pytest.raises(ToolArgumentError):
+        call_tool(db_conn, "search_supplier_documents", {"query": "risk", "top_k": True})
+
+
+def test_call_tool_rejects_fiscal_year_out_of_range(db_conn):
+    with pytest.raises(ToolArgumentError):
+        call_tool(db_conn, "get_contract_spend", {"fiscal_year": 1500})
+
+
+def test_call_tool_rejects_non_object_arguments(db_conn):
+    with pytest.raises(ToolArgumentError):
+        call_tool(db_conn, "get_supplier_profile", "LEIDOS")  # string, not a dict
+
+
+def test_call_tool_still_raises_keyerror_for_unknown_tool_after_validation_added(db_conn):
+    with pytest.raises(KeyError):
+        call_tool(db_conn, "not_a_real_tool", {"anything": "goes"})
+
+
+def test_call_tool_does_not_interpolate_arguments_into_sql(db_conn):
+    """A classic injection probe: this must either return zero matches or
+    raise validation/DB errors -- it must never execute as SQL."""
+    result = call_tool(db_conn, "get_supplier_profile", {"supplier_name": "'; DROP TABLE suppliers; --"})
+    assert result["found"] is False
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM suppliers")
+        (count,) = cur.fetchone()
+    assert count > 0  # the table is still there

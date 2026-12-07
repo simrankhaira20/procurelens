@@ -10,11 +10,25 @@ framework. Deliberately two fact types:
 
 That distinction is the whole point: a model's synthesis can never
 silently pass as a verified fact, per the schema's own fact_class design.
+Note what fact_class does NOT mean, though: 'extracted_fact' means the
+model found that risk factor named in the one excerpt it was shown. It is
+not independently verified, and it is not a claim about the rest of the
+document -- see the LIMITATION below.
 
 Source excerpt selection is plain SQL (prefers a chunk whose section_label
 mentions "risk", falls back to the document's longest chunk) -- not an
 embedding search, since we already know which document we're extracting
 from.
+
+LIMITATION (by design, not an oversight): every fact here is grounded in
+ONE selected excerpt per document, not a full-document risk assessment.
+A company's 10-K may describe risks in several sections this never reads.
+Every fact keeps its exact source chunk_id (extracted_facts.chunk_id), so
+it is always traceable to document -> section_label -> the precise
+excerpt that produced it (service.queries.get_extracted_facts_for_document
+joins this for display) -- but "traceable to an excerpt" is a narrower
+claim than "a comprehensive analysis of the filing", and nothing here
+should be presented as the latter.
 """
 
 import json
@@ -78,7 +92,9 @@ def fetch_pending_documents(conn) -> List[str]:
 def pick_source_chunk(conn, document_id) -> Optional[dict]:
     """Prefers a risk-labeled chunk; falls back to the document's longest
     chunk if no section_label mentions "risk" (deterministic, no embedding
-    search needed -- we already know the document)."""
+    search needed -- we already know the document). Picks exactly ONE
+    chunk per document -- this is the module's acceptable MVP shortcut
+    (see module docstring LIMITATION), not a full-document scan."""
     with conn.cursor() as cur:
         cur.execute(
             """

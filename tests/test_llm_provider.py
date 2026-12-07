@@ -58,6 +58,78 @@ def test_ollama_generate_parses_tool_calls(ollama_provider):
     assert result.tool_calls[0].arguments == {"supplier_name": "Leidos"}
 
 
+# --- PART B.7: malformed Ollama tool-call arguments must not crash generate() ---
+
+def test_ollama_tool_call_with_json_encoded_string_arguments(ollama_provider):
+    """Some models return arguments as a JSON-encoded string rather than a
+    parsed object -- must be decoded, not passed through as a raw string."""
+    fake_response = Mock()
+    fake_response.json.return_value = {
+        "message": {
+            "tool_calls": [
+                {"function": {"name": "get_supplier_profile", "arguments": '{"supplier_name": "Leidos"}'}}
+            ],
+        }
+    }
+    fake_response.raise_for_status.return_value = None
+
+    with patch("service.llm_provider.requests.post", return_value=fake_response):
+        result = ollama_provider.generate([{"role": "user", "content": "x"}])
+
+    assert result.tool_calls[0].arguments == {"supplier_name": "Leidos"}
+
+
+def test_ollama_tool_call_with_malformed_json_string_does_not_crash(ollama_provider):
+    fake_response = Mock()
+    fake_response.json.return_value = {
+        "message": {"tool_calls": [{"function": {"name": "get_supplier_profile", "arguments": "{not valid json"}}]}
+    }
+    fake_response.raise_for_status.return_value = None
+
+    with patch("service.llm_provider.requests.post", return_value=fake_response):
+        result = ollama_provider.generate([{"role": "user", "content": "x"}])  # must not raise
+
+    assert result.tool_calls[0].name == "get_supplier_profile"
+    assert result.tool_calls[0].arguments == {}
+
+
+def test_ollama_tool_call_with_arguments_as_wrong_type_does_not_crash(ollama_provider):
+    fake_response = Mock()
+    fake_response.json.return_value = {
+        "message": {"tool_calls": [{"function": {"name": "get_supplier_profile", "arguments": [1, 2, 3]}}]}
+    }
+    fake_response.raise_for_status.return_value = None
+
+    with patch("service.llm_provider.requests.post", return_value=fake_response):
+        result = ollama_provider.generate([{"role": "user", "content": "x"}])
+
+    assert result.tool_calls[0].arguments == {}
+
+
+def test_ollama_tool_call_missing_function_name_is_skipped_not_crashed(ollama_provider):
+    fake_response = Mock()
+    fake_response.json.return_value = {
+        "message": {"tool_calls": [{"function": {"arguments": {"x": 1}}}]}  # no "name" at all
+    }
+    fake_response.raise_for_status.return_value = None
+
+    with patch("service.llm_provider.requests.post", return_value=fake_response):
+        result = ollama_provider.generate([{"role": "user", "content": "x"}])
+
+    assert result.tool_calls == []  # skipped, not a crash
+
+
+def test_ollama_tool_call_entry_not_an_object_is_skipped(ollama_provider):
+    fake_response = Mock()
+    fake_response.json.return_value = {"message": {"tool_calls": ["not an object", 42]}}
+    fake_response.raise_for_status.return_value = None
+
+    with patch("service.llm_provider.requests.post", return_value=fake_response):
+        result = ollama_provider.generate([{"role": "user", "content": "x"}])  # must not raise
+
+    assert result.tool_calls == []
+
+
 def test_ollama_translates_tool_schema_to_openai_function_format(ollama_provider):
     tool = {
         "name": "get_contract_spend",

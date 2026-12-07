@@ -9,14 +9,21 @@ the model is loaded once (module-level singleton guarded by a lock), not
 once per document or per chunk.
 
 bge's documented asymmetric usage: queries get a retrieval instruction
-prefix; passages/documents do not. Vectors are L2-normalized
-(normalize_embeddings=True) so plain cosine similarity -- and pgvector's
-`vector_cosine_ops` -- are directly comparable across every stored vector.
+prefix; passages/documents do not get that prefix, but DO get their
+section heading prepended (build_passage_input) so the embedded vector
+reflects topic context the heading carries that the body text alone
+might not restate -- see tests/test_embeddings.py for a case where a
+chunk body on its own could plausibly match either of two sections, but
+disambiguates correctly once the heading is included. chunk_text as
+stored/displayed is never modified by this -- only the text handed to the
+embedding model is. Vectors are L2-normalized (normalize_embeddings=True)
+so plain cosine similarity -- and pgvector's `vector_cosine_ops` -- are
+directly comparable across every stored vector.
 """
 
 import logging
 import threading
-from typing import List
+from typing import List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +45,24 @@ def _get_model():
                 logger.info("loading embedding model %s (cached locally after first download)", MODEL_NAME)
                 _model = SentenceTransformer(MODEL_NAME)
     return _model
+
+
+def build_passage_input(section_label: Optional[str], chunk_text: str) -> str:
+    """What actually gets embedded for a chunk: section heading + body, so
+    retrieval can match on the topic context the heading carries. The
+    stored/displayed chunk_text is never touched -- only this derived
+    string, built right before the embed_passages() call, differs from it.
+    Skips prepending when the body already starts with the heading
+    (common for the first chunk of a section) to avoid a pointless
+    duplicate line."""
+    if not section_label:
+        return chunk_text
+    label = section_label.strip()
+    if not label:
+        return chunk_text
+    if chunk_text.strip().lower().startswith(label.lower()):
+        return chunk_text
+    return f"{label}\n{chunk_text}"
 
 
 def embed_passages(texts: List[str]) -> List[List[float]]:

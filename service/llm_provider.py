@@ -17,6 +17,7 @@ Ollama's OpenAI-style function-calling shape internally. Callers never see
 either wire format.
 """
 
+import json
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -68,15 +69,45 @@ class OllamaProvider(LLMProvider):
 
         message = data.get("message", {}) or {}
         text = message.get("content") or ""
-        tool_calls = [
-            ToolCall(
-                id=str(i),
-                name=(tc.get("function") or {}).get("name", ""),
-                arguments=(tc.get("function") or {}).get("arguments") or {},
+        tool_calls = []
+        for i, tc in enumerate(message.get("tool_calls") or []):
+            if not isinstance(tc, dict):
+                logger.warning("skipping malformed Ollama tool_call entry (not an object): %r", tc)
+                continue
+            function = tc.get("function") or {}
+            if not isinstance(function, dict):
+                logger.warning("skipping malformed Ollama tool_call.function (not an object): %r", function)
+                continue
+            name = function.get("name")
+            if not isinstance(name, str) or not name:
+                logger.warning("skipping Ollama tool_call with missing/invalid name: %r", function)
+                continue
+            tool_calls.append(
+                ToolCall(id=str(i), name=name, arguments=self._coerce_tool_arguments(function.get("arguments")))
             )
-            for i, tc in enumerate(message.get("tool_calls") or [])
-        ]
         return LLMResponse(text=text, tool_calls=tool_calls, raw=data)
+
+    @staticmethod
+    def _coerce_tool_arguments(raw_arguments: Any) -> dict:
+        """Ollama models vary in whether tool-call arguments come back as a
+        parsed object or a JSON-encoded string, and a model can return
+        malformed JSON or an unexpected type entirely. None of that may
+        propagate as a crash here: fall back to an empty dict and let
+        service/tools.py's own argument validation report a clear error to
+        whatever calls generate(), instead of an AttributeError/TypeError
+        surfacing from deep inside tool dispatch."""
+        if isinstance(raw_arguments, dict):
+            return raw_arguments
+        if isinstance(raw_arguments, str):
+            try:
+                parsed = json.loads(raw_arguments)
+            except (json.JSONDecodeError, TypeError):
+                logger.warning("could not parse Ollama tool-call arguments as JSON: %r", raw_arguments)
+                return {}
+            return parsed if isinstance(parsed, dict) else {}
+        if raw_arguments is not None:
+            logger.warning("unexpected Ollama tool-call arguments type %s: %r", type(raw_arguments).__name__, raw_arguments)
+        return {}
 
     @staticmethod
     def _to_ollama_tool(tool: dict) -> dict:

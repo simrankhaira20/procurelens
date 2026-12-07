@@ -19,7 +19,7 @@ import psycopg
 from config.logging import configure_logging
 from config.settings import settings
 from pipeline.chunking import chunk_text
-from pipeline.embeddings import embed_passages, to_pgvector_literal
+from pipeline.embeddings import build_passage_input, embed_passages, to_pgvector_literal
 from pipeline.text_extraction import extract_text
 
 logger = logging.getLogger(__name__)
@@ -89,7 +89,10 @@ def process_document(conn, document: dict) -> dict:
     if not chunks:
         return {"status": "empty", "chunks": 0, "error": None}
 
-    embeddings = embed_passages([c["chunk_text"] for c in chunks])
+    # Embedding input includes the section heading (see embeddings.build_passage_input);
+    # chunk_text itself, stored below unchanged, stays body-only for display/evidence.
+    passage_inputs = [build_passage_input(c["section_label"], c["chunk_text"]) for c in chunks]
+    embeddings = embed_passages(passage_inputs)
     written = store_chunks(conn, document["document_id"], chunks, embeddings)
     return {"status": "processed", "chunks": written, "error": None}
 

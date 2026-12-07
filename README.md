@@ -62,7 +62,7 @@ schedule is tight) · 🗺️ architecturally supported, not built for the MVP
 | 1 | Foundation — repo, Docker Compose, schema, config, logging, test scaffold | ✅ |
 | 2 | USAspending connector + ingestion | ✅ |
 | 3 | SEC EDGAR connector + structured model (suppliers/agencies/contracts) + analytics views | ✅ |
-| 4 | Document pipeline — chunking, local embeddings, pgvector retrieval | ⏳ |
+| 4 | Document pipeline — extraction, section-aware chunking, local embeddings, pgvector retrieval | ✅ |
 | 5 | Fact extraction + `LLMProvider` interface (Ollama + Claude) + tool definitions | ⏳ |
 | 6 | AI assistant (provider-agnostic) + Executive Overview / Supplier Intelligence pages | ⏳ |
 | 7 | Document Intelligence / AI Assistant pages + visual polish | ⏳ |
@@ -167,9 +167,47 @@ python -m pipeline.link_sec_suppliers      # applies config/sec_links.yaml (hand
 python -m pipeline.run_ingest_sec_edgar    # fetches each linked company's latest 10-K
 ```
 
+Then process the fetched filings into searchable chunks:
+
+```bash
+python -m pipeline.run_process_documents   # extract -> chunk -> embed -> store, every pending document
+```
+
+Safe to re-run: documents that already have chunks are skipped. First run downloads the
+embedding model (~130MB, one-time, cached at `~/.cache/huggingface/hub` or `$HF_HOME`) — every
+run after that loads from the local cache, no network call for the model itself.
+
 `pytest` includes integration tests that require the Postgres container to be up and healthy
 (`docker compose ps` should show it as `healthy`) — they verify the schema that actually
 applied, not just that `db/schema.sql` parses.
+
+## Document pipeline (Day 4)
+
+`pipeline/text_extraction.py` strips SEC EDGAR's inline-XBRL HTML down to clean text —
+confirmed by inspecting real stored payloads that narrative text is interleaved with hidden
+`<... style="display:none">` XBRL metadata, which is explicitly stripped rather than left for
+BeautifulSoup's default `get_text()` to garble into the output.
+
+`pipeline/chunking.py` splits on the document's own Item headings ("Item 1. Business", "Item
+1A. Risk Factors", ...) as the real section boundaries, then further splits an oversized
+section by paragraph with modest overlap. **Chunk size deviates from the commonly-cited
+800-1,200 token guidance on purpose**: `BAAI/bge-small-en-v1.5` has a hard 512-token
+`max_seq_length`, verified directly against the loaded model. A 1,000-token chunk would be
+silently truncated by the embedding model at roughly the halfway point — the stored
+`chunk_text` would still be the full chunk, but its embedding would only represent the first
+half. Measured empirically against the real extracted text with the actual tokenizer
+(~5.3 chars/token for this content), chunks target 2,600 characters (~490 tokens) — the
+largest size that stays safely under the model's real ceiling.
+
+`pipeline/embeddings.py` wraps `sentence-transformers` for `BAAI/bge-small-en-v1.5` — 384-dim,
+L2-normalized vectors, loaded once per process. Passages are embedded as-is; queries get bge's
+recommended retrieval instruction prefix (its documented asymmetric usage).
+
+`pipeline/retrieval.py` does pgvector cosine-distance search over `document_chunks`, with an
+optional `supplier_id` filter resolved through `supplier_external_links.cik` — the same join as
+`pipeline/document_queries.py` — so it works correctly even for a CIK shared by two suppliers
+(General Dynamics Information Technology and Electric Boat Corporation both correctly surface
+the same GD 10-K).
 
 ## Repository layout
 
@@ -179,7 +217,8 @@ config/                 settings, logging, demo_slice.yaml (data scope), sec_lin
 connectors/             base.py (shared retry/backoff/pacing), usaspending.py, sec_edgar.py
 pipeline/                ingest_runner.py (shared fetch/store/track loop), raw_store.py, run_tracking.py,
                          transform.py (entity resolution), link_sec_suppliers.py, document_queries.py
-                         (documents-for-supplier via shared CIK), CLI entrypoints
+                         (documents-for-supplier via shared CIK), text_extraction.py, chunking.py,
+                         embeddings.py, documents.py (chunk/embed orchestration), retrieval.py, CLI entrypoints
 service/                 (Day 5+) SQL/vector-search queries + llm_provider.py (Ollama/Claude adapters)
 dashboard/                (Day 6+) Streamlit app, 4 pages
 mcp_server/                (Day 8, optional) 1-2 read-only MCP tools over service/

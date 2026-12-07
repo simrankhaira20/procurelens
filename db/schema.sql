@@ -117,6 +117,13 @@ CREATE TABLE documents (
     UNIQUE (sha256)
 );
 
+-- Chunks are keyed (document_id, chunk_index); reprocessing a document
+-- deletes its existing chunks first (one transaction) then re-inserts, so a
+-- rerun never duplicates and a changed document's old chunks are fully
+-- replaced, not silently retained alongside stale ones. If the document's
+-- underlying content actually changes, run_ingest_sec_edgar creates a NEW
+-- documents row (new sha256) rather than mutating the old one, so the old
+-- document_id's chunks remain correctly associated with that prior version.
 CREATE TABLE document_chunks (
     chunk_id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     document_id       uuid NOT NULL REFERENCES documents(document_id),
@@ -124,7 +131,8 @@ CREATE TABLE document_chunks (
     chunk_index           int NOT NULL,
     chunk_text              text NOT NULL,
     embedding                 vector(384),       -- BAAI/bge-small-en-v1.5
-    created_at                 timestamptz NOT NULL DEFAULT now()
+    created_at                 timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (document_id, chunk_index)
 );
 
 CREATE INDEX idx_document_chunks_document ON document_chunks (document_id);

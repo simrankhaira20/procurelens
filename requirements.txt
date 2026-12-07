@@ -8,6 +8,7 @@ pandas>=2.1
 pytest>=7.4
 
 # Day 4-5: document intelligence, embeddings, model providers
+beautifulsoup4>=4.12   # HTML extraction for real SEC 10-K (inline XBRL) filings
 sentence-transformers>=2.2
 anthropic>=0.40   # only exercised when MODEL_PROVIDER=anthropic
 # Ollama provider uses `requests` (already above) against its local HTTP API --

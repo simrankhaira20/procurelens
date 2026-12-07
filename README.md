@@ -1,0 +1,146 @@
+# ProcureLens
+
+**AI-powered supplier & procurement intelligence over real federal contract and SEC filing data.**
+
+An AI-powered business intelligence platform over U.S. federal procurement data. It ingests
+real contract award data (USAspending) and real public company filings (SEC EDGAR), resolves
+supplier identity across both, and answers business questions with citation-backed answers over
+a combination of SQL analytics and document retrieval (pgvector). The LLM behind those answers
+is swappable — a local Ollama model by default, Anthropic Claude as an optional upgrade — so the
+whole project runs and demos with zero API spend.
+
+Portfolio project. Built end-to-end in a focused 8-10 day effort, hard cap 12 days. See
+"Status" below for exactly what's implemented, tested, or still to come — nothing in this
+README describes functionality that hasn't actually been built and run.
+
+## Why this vertical
+
+The demo data slice is federal IT & professional services procurement (NAICS 541512, 541330,
+541611) across five agencies (DoD, DHS, VA, HHS, GSA), FY2023-2025. That vertical was chosen
+deliberately: its largest contractors (Leidos, SAIC, Accenture Federal, Booz Allen, CACI, ...)
+are almost all public companies, which is what makes linking USAspending contract data to SEC
+EDGAR filings for the same supplier actually feasible in a focused build, without a general
+entity-resolution system.
+
+## Architecture
+
+```
+USAspending API ──┐
+                   ├──> connectors/ ──> raw_records (Postgres, JSONB, append-only)
+SEC EDGAR     ─────┘                         │
+                                              v
+                                   suppliers / agencies / contracts
+                                   documents / document_chunks (pgvector) / extracted_facts
+                                              │
+                                              v
+                              service/  (the only place SQL/retrieval logic lives)
+                                   │                    │
+                                   v                    v
+                             Streamlit dashboard   AI assistant (tool-calling loop)
+                                                         │
+                                                 LLMProvider interface
+                                                   │              │
+                                            OllamaProvider   ClaudeProvider
+                                            (default,          (optional,
+                                             zero-cost)          ANTHROPIC_API_KEY)
+                                                         │
+                                           (optional) MCP server, same service/ functions
+```
+
+One Postgres schema, one shared Python service layer underneath every surface (dashboard,
+assistant, and the optional MCP server) so a metric is defined once and reused, never
+reimplemented per surface. The tool definitions and dispatch logic are identical regardless
+of which `LLMProvider` is selected — only the provider adapter changes.
+
+## Status
+
+Legend: ✅ built & tested · 🔧 in progress · ⏳ not started · 🧩 optional (cut first if the
+schedule is tight) · 🗺️ architecturally supported, not built for the MVP
+
+| Day | Scope | Status |
+|---|---|---|
+| 1 | Foundation — repo, Docker Compose, schema, config, logging, test scaffold | 🔧 see below |
+| 2 | USAspending connector + ingestion | ⏳ |
+| 3 | SEC EDGAR connector + structured model (suppliers/agencies/contracts) | ⏳ |
+| 4 | Document pipeline — chunking, local embeddings, pgvector retrieval | ⏳ |
+| 5 | Fact extraction + `LLMProvider` interface (Ollama + Claude) + tool definitions | ⏳ |
+| 6 | AI assistant (provider-agnostic) + Executive Overview / Supplier Intelligence pages | ⏳ |
+| 7 | Document Intelligence / AI Assistant pages + visual polish | ⏳ |
+| 8 | 🧩 MCP tools and/or one Airflow DAG | ⏳ |
+| 9 | Testing & fixes | ⏳ |
+| 10 | Docs, screenshots, recording | ⏳ |
+
+Not implemented in the MVP, by design (see architecture review for rationale): SAM.gov
+connector, PDF/OCR ingestion, full obligation-modification history, automated (non-manual)
+entity-resolution crosswalk at scale. 🗺️
+
+## Metric definitions (read this before trusting any number)
+
+- **`potential_value`** — the contract's ceiling, including unexercised options. This is the
+  maximum the government *could* obligate. It is **not** revenue and **not** cash paid.
+- **`obligated_value`** — the amount actually obligated to date. Still not revenue: it's money
+  committed by the government, not money received or recognized by the supplier.
+- Every dashboard figure states which of the two it's using.
+
+## Model provider
+
+The AI assistant (Day 5+) is built behind a small `LLMProvider` interface — one method,
+`generate(messages, tools) -> LLMResponse` — with two implementations. Both receive the same
+tool schemas and the same `service/` functions; only the adapter talking to the model differs.
+
+| | `ollama` (default) | `anthropic` (optional) |
+|---|---|---|
+| Cost | Free, fully local | Pay-per-token |
+| Setup | Install [Ollama](https://ollama.com), `ollama pull llama3.1:8b` | Set `ANTHROPIC_API_KEY` |
+| Tool-calling | Supported by Ollama's `/api/chat` for tool-capable models; smaller local models are more prone to malformed arguments or skipping a needed tool call than Claude | Native, generally more reliable with multi-step tool chains |
+| Answer quality | Good enough for structured lookups; expect shorter, less nuanced synthesis on open-ended questions | Stronger synthesis and citation composition, especially combining multiple tool results |
+
+Those quality claims will be checked against real transcripts once Day 5 ships, not asserted
+in advance — this table gets corrected if reality disagrees. Switch providers with one setting:
+
+```bash
+MODEL_PROVIDER=ollama      # or: anthropic
+```
+
+Selecting `ollama` means the `ClaudeProvider` class is never even instantiated — no Anthropic
+import, no network call, no way to accidentally spend API credits.
+
+## Local setup
+
+Requires Docker Desktop (for Postgres + pgvector), Python 3.9+, and — for the AI assistant on
+its default, zero-cost provider — [Ollama](https://ollama.com) with a model pulled locally
+(`ollama pull llama3.1:8b`). Anthropic is optional; only needed if you set
+`MODEL_PROVIDER=anthropic`.
+
+```bash
+cp .env.example .env
+docker compose up -d
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+pytest
+```
+
+`pytest` includes integration tests that require the Postgres container to be up and healthy
+(`docker compose ps` should show it as `healthy`) — they verify the schema that actually
+applied, not just that `db/schema.sql` parses.
+
+## Repository layout
+
+```
+db/schema.sql           single-schema DDL, applied automatically by docker-compose on first init
+config/                 settings (.env loading), logging, demo_slice.yaml (the bounded data scope)
+connectors/             (Day 2+) USAspending / SEC EDGAR connectors, shared retry/pagination interface
+pipeline/                (Day 2+) CLI entrypoints: ingest, transform, entity resolution, documents
+service/                 (Day 5+) SQL/vector-search queries + llm_provider.py (Ollama/Claude adapters)
+dashboard/                (Day 6+) Streamlit app, 4 pages
+mcp_server/                (Day 8, optional) 1-2 read-only MCP tools over service/
+airflow/                    (Day 8, optional) one DAG wrapping the pipeline/ CLI scripts
+tests/
+```
+
+## Example business questions (target — being validated as pages ship)
+
+- Which suppliers are receiving the highest contract award value in federal IT services?
+- How concentrated is spend across suppliers in this slice (HHI)?
+- Which agencies are increasing award activity year over year?
+- What do a supplier's SEC filings say about the business line matching their federal work?

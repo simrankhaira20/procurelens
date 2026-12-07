@@ -1,0 +1,23 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: supplier_intel_postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-supplier_intel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-supplier_intel}
+      POSTGRES_DB: ${POSTGRES_DB:-supplier_intel}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Official postgres image runs every *.sql in this directory, in filename order,
+      # on first init only (an existing data volume will NOT be re-initialized).
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-supplier_intel} -d ${POSTGRES_DB:-supplier_intel}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:

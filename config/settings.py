@@ -32,6 +32,9 @@ class Settings:
     anthropic_api_key: str = field(default_factory=lambda: _env("ANTHROPIC_API_KEY"))
     ollama_base_url: str = field(default_factory=lambda: _env("OLLAMA_BASE_URL", "http://localhost:11434"))
     ollama_model: str = field(default_factory=lambda: _env("OLLAMA_MODEL", "llama3.1:8b"))
+    # Haiku, not a larger model: this is a cost-conscious portfolio demo, and
+    # Ollama is the default path anyway -- Claude is the opt-in upgrade.
+    anthropic_model: str = field(default_factory=lambda: _env("ANTHROPIC_MODEL", "claude-haiku-4-5-20251001"))
 
     sec_edgar_user_agent: str = field(default_factory=lambda: _env("SEC_EDGAR_USER_AGENT"))
 

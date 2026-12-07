@@ -63,7 +63,7 @@ schedule is tight) · 🗺️ architecturally supported, not built for the MVP
 | 2 | USAspending connector + ingestion | ✅ |
 | 3 | SEC EDGAR connector + structured model (suppliers/agencies/contracts) + analytics views | ✅ |
 | 4 | Document pipeline — extraction, section-aware chunking, local embeddings, pgvector retrieval | ✅ |
-| 5 | Fact extraction + `LLMProvider` interface (Ollama + Claude) + tool definitions | ⏳ |
+| 5 | Fact extraction + `LLMProvider` interface (Ollama + Claude) + tool definitions | 🔧 code done, tested against mocked providers — not yet run against a real LLM (see below) |
 | 6 | AI assistant (provider-agnostic) + Executive Overview / Supplier Intelligence pages | ⏳ |
 | 7 | Document Intelligence / AI Assistant pages + visual polish | ⏳ |
 | 8 | 🧩 MCP tools and/or one Airflow DAG | ⏳ |
@@ -123,15 +123,35 @@ tool schemas and the same `service/` functions; only the adapter talking to the 
 | Tool-calling | Supported by Ollama's `/api/chat` for tool-capable models; smaller local models are more prone to malformed arguments or skipping a needed tool call than Claude | Native, generally more reliable with multi-step tool chains |
 | Answer quality | Good enough for structured lookups; expect shorter, less nuanced synthesis on open-ended questions | Stronger synthesis and citation composition, especially combining multiple tool results |
 
-Those quality claims will be checked against real transcripts once Day 5 ships, not asserted
-in advance — this table gets corrected if reality disagrees. Switch providers with one setting:
+Those quality claims are still provisional: Day 5 built `service/llm_provider.py` and
+verified it against mocked HTTP (Ollama) and a mocked Anthropic client (Claude) — including a
+dedicated test (`test_ollama_provider_never_touches_anthropic`) proving `ClaudeProvider` is
+never constructed when `MODEL_PROVIDER=ollama`, not merely unused. What's **not** yet verified
+is real tool-calling quality on either backend: this machine doesn't have Ollama installed, so
+`pipeline/fact_extraction.py` (the first real consumer of this interface) hasn't run against a
+live model yet. The table above will be corrected once it has. Switch providers with one setting:
 
 ```bash
 MODEL_PROVIDER=ollama      # or: anthropic
 ```
 
-Selecting `ollama` means the `ClaudeProvider` class is never even instantiated — no Anthropic
-import, no network call, no way to accidentally spend API credits.
+### AI tools (Day 5)
+
+`service/tools.py` defines 5 tools in Anthropic's native shape (`service/llm_provider.py`
+translates to Ollama's function-calling format internally, so the tool definitions themselves
+are provider-agnostic): `get_supplier_profile`, `get_contract_spend`, `get_top_suppliers`,
+`get_supplier_concentration`, `search_supplier_documents`. Every one is backed by a plain SQL
+query in `service/queries.py` — the model picks which tool to call and interprets the
+structured result; it never computes a number itself. `service/tools.call_tool(conn, name,
+arguments)` dispatches by name; the Day 6 assistant loop and the optional Day 8 MCP server both
+call into these same functions, so a metric can't silently diverge between surfaces.
+
+`pipeline/fact_extraction.py` extracts a small, fixed set of facts per document — 2-4 named
+risk factors (`fact_class='extracted_fact'`, literally stated in the source excerpt) plus one
+synthesized risk summary (`fact_class='model_interpretation'`) — via `get_provider()`, so it
+runs on Ollama at zero cost by default. No confidence score is stored: neither provider gives
+a calibrated signal in this MVP, and fabricating one would break the same "don't invent
+numbers" rule the rest of this project follows.
 
 ## Local setup
 
@@ -177,6 +197,13 @@ Safe to re-run: documents that already have chunks are skipped. First run downlo
 embedding model (~130MB, one-time, cached at `~/.cache/huggingface/hub` or `$HF_HOME`) — every
 run after that loads from the local cache, no network call for the model itself.
 
+Then extract structured facts (runs on Ollama at zero cost by default — requires
+[Ollama](https://ollama.com) installed and running with `OLLAMA_MODEL` pulled):
+
+```bash
+python -m pipeline.run_fact_extraction     # extract named risk factors + a risk summary per document
+```
+
 `pytest` includes integration tests that require the Postgres container to be up and healthy
 (`docker compose ps` should show it as `healthy`) — they verify the schema that actually
 applied, not just that `db/schema.sql` parses.
@@ -218,8 +245,10 @@ connectors/             base.py (shared retry/backoff/pacing), usaspending.py, s
 pipeline/                ingest_runner.py (shared fetch/store/track loop), raw_store.py, run_tracking.py,
                          transform.py (entity resolution), link_sec_suppliers.py, document_queries.py
                          (documents-for-supplier via shared CIK), text_extraction.py, chunking.py,
-                         embeddings.py, documents.py (chunk/embed orchestration), retrieval.py, CLI entrypoints
-service/                 (Day 5+) SQL/vector-search queries + llm_provider.py (Ollama/Claude adapters)
+                         embeddings.py, documents.py (chunk/embed orchestration), retrieval.py,
+                         fact_extraction.py, CLI entrypoints
+service/                 llm_provider.py (Ollama/Claude adapters), tools.py (5 tool schemas + dispatch),
+                         queries.py (the SQL behind every tool)
 dashboard/                (Day 6+) Streamlit app, 4 pages
 mcp_server/                (Day 8, optional) 1-2 read-only MCP tools over service/
 airflow/                    (Day 8, optional) one DAG wrapping the pipeline/ CLI scripts

@@ -1,0 +1,189 @@
+"""Unit tests for service/llm_provider.py. HTTP is mocked for Ollama; the
+`anthropic` client class is mocked for Claude -- no live network calls to
+either provider. The sharpest test here (test_ollama_provider_never_touches_anthropic)
+is the actual proof of the model-provider requirement: selecting 'ollama'
+must mean the Anthropic client is never constructed, not merely unused.
+"""
+
+from unittest.mock import MagicMock, Mock, patch
+
+import pytest
+
+from service.llm_provider import ClaudeProvider, OllamaProvider, get_provider
+
+
+# --- OllamaProvider -----------------------------------------------------------
+
+@pytest.fixture
+def ollama_provider():
+    with patch("service.llm_provider.settings") as mock_settings:
+        mock_settings.ollama_base_url = "http://localhost:11434"
+        mock_settings.ollama_model = "llama3.1:8b"
+        return OllamaProvider()
+
+
+def test_ollama_generate_returns_plain_text(ollama_provider):
+    fake_response = Mock()
+    fake_response.json.return_value = {"message": {"role": "assistant", "content": "Hello there."}}
+    fake_response.raise_for_status.return_value = None
+
+    with patch("service.llm_provider.requests.post", return_value=fake_response) as mock_post:
+        result = ollama_provider.generate([{"role": "user", "content": "hi"}])
+
+    assert result.text == "Hello there."
+    assert result.tool_calls == []
+    sent_body = mock_post.call_args.kwargs["json"]
+    assert sent_body["model"] == "llama3.1:8b"
+    assert sent_body["stream"] is False
+
+
+def test_ollama_generate_parses_tool_calls(ollama_provider):
+    fake_response = Mock()
+    fake_response.json.return_value = {
+        "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"function": {"name": "get_supplier_profile", "arguments": {"supplier_name": "Leidos"}}}
+            ],
+        }
+    }
+    fake_response.raise_for_status.return_value = None
+
+    with patch("service.llm_provider.requests.post", return_value=fake_response):
+        result = ollama_provider.generate([{"role": "user", "content": "who is Leidos"}])
+
+    assert len(result.tool_calls) == 1
+    assert result.tool_calls[0].name == "get_supplier_profile"
+    assert result.tool_calls[0].arguments == {"supplier_name": "Leidos"}
+
+
+def test_ollama_translates_tool_schema_to_openai_function_format(ollama_provider):
+    tool = {
+        "name": "get_contract_spend",
+        "description": "Aggregate spend.",
+        "input_schema": {"type": "object", "properties": {"naics_code": {"type": "string"}}, "required": []},
+    }
+    fake_response = Mock()
+    fake_response.json.return_value = {"message": {"content": "ok"}}
+    fake_response.raise_for_status.return_value = None
+
+    with patch("service.llm_provider.requests.post", return_value=fake_response) as mock_post:
+        ollama_provider.generate([{"role": "user", "content": "x"}], tools=[tool])
+
+    sent_tools = mock_post.call_args.kwargs["json"]["tools"]
+    assert sent_tools[0]["type"] == "function"
+    assert sent_tools[0]["function"]["name"] == "get_contract_spend"
+    assert sent_tools[0]["function"]["parameters"] == tool["input_schema"]
+
+
+def test_ollama_omits_tools_key_when_no_tools_given(ollama_provider):
+    fake_response = Mock()
+    fake_response.json.return_value = {"message": {"content": "ok"}}
+    fake_response.raise_for_status.return_value = None
+
+    with patch("service.llm_provider.requests.post", return_value=fake_response) as mock_post:
+        ollama_provider.generate([{"role": "user", "content": "x"}])
+
+    assert "tools" not in mock_post.call_args.kwargs["json"]
+
+
+# --- ClaudeProvider ------------------------------------------------------------
+
+def _fake_text_block(text):
+    block = Mock()
+    block.type = "text"
+    block.text = text
+    return block
+
+
+def _fake_tool_use_block(id_, name, input_):
+    block = Mock()
+    block.type = "tool_use"
+    block.id = id_
+    block.name = name
+    block.input = input_
+    return block
+
+
+@pytest.fixture
+def claude_provider():
+    with patch("service.llm_provider.settings") as mock_settings:
+        mock_settings.anthropic_api_key = "test-key"
+        mock_settings.anthropic_model = "claude-haiku-4-5-20251001"
+        with patch("anthropic.Anthropic") as MockAnthropic:
+            mock_client = MagicMock()
+            MockAnthropic.return_value = mock_client
+            provider = ClaudeProvider()
+            yield provider, mock_client
+
+
+def test_claude_generate_returns_text(claude_provider):
+    provider, mock_client = claude_provider
+    mock_client.messages.create.return_value = Mock(content=[_fake_text_block("Hello from Claude.")])
+
+    result = provider.generate([{"role": "user", "content": "hi"}])
+
+    assert result.text == "Hello from Claude."
+    assert result.tool_calls == []
+    call_kwargs = mock_client.messages.create.call_args.kwargs
+    assert call_kwargs["model"] == "claude-haiku-4-5-20251001"
+
+
+def test_claude_generate_parses_tool_use_blocks(claude_provider):
+    provider, mock_client = claude_provider
+    mock_client.messages.create.return_value = Mock(
+        content=[_fake_tool_use_block("tc_1", "get_top_suppliers", {"top_n": 3})]
+    )
+
+    result = provider.generate([{"role": "user", "content": "top suppliers"}])
+
+    assert result.text == ""
+    assert len(result.tool_calls) == 1
+    assert result.tool_calls[0].name == "get_top_suppliers"
+    assert result.tool_calls[0].arguments == {"top_n": 3}
+
+
+def test_claude_passes_tools_unchanged_no_translation(claude_provider):
+    provider, mock_client = claude_provider
+    mock_client.messages.create.return_value = Mock(content=[_fake_text_block("ok")])
+    tool = {"name": "x", "description": "y", "input_schema": {"type": "object", "properties": {}}}
+
+    provider.generate([{"role": "user", "content": "x"}], tools=[tool])
+
+    assert mock_client.messages.create.call_args.kwargs["tools"] == [tool]
+
+
+# --- get_provider() factory: the actual provider-isolation guarantee ---------
+
+def test_get_provider_returns_ollama_by_default():
+    with patch("service.llm_provider.settings") as mock_settings:
+        mock_settings.model_provider = "ollama"
+        mock_settings.ollama_base_url = "http://localhost:11434"
+        mock_settings.ollama_model = "llama3.1:8b"
+        provider = get_provider()
+    assert isinstance(provider, OllamaProvider)
+
+
+def test_ollama_provider_never_touches_anthropic():
+    """The actual proof of the model-provider requirement: selecting
+    'ollama' must mean anthropic.Anthropic is never constructed -- not
+    merely that its result goes unused."""
+    with patch("anthropic.Anthropic") as mock_anthropic_class:
+        with patch("service.llm_provider.settings") as mock_settings:
+            mock_settings.model_provider = "ollama"
+            mock_settings.ollama_base_url = "http://localhost:11434"
+            mock_settings.ollama_model = "llama3.1:8b"
+            get_provider()
+        mock_anthropic_class.assert_not_called()
+
+
+def test_get_provider_returns_claude_when_selected():
+    with patch("anthropic.Anthropic") as mock_anthropic_class:
+        with patch("service.llm_provider.settings") as mock_settings:
+            mock_settings.model_provider = "anthropic"
+            mock_settings.anthropic_api_key = "test-key"
+            mock_settings.anthropic_model = "claude-haiku-4-5-20251001"
+            provider = get_provider()
+        assert isinstance(provider, ClaudeProvider)
+        mock_anthropic_class.assert_called_once()

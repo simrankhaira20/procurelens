@@ -59,8 +59,8 @@ schedule is tight) · 🗺️ architecturally supported, not built for the MVP
 
 | Day | Scope | Status |
 |---|---|---|
-| 1 | Foundation — repo, Docker Compose, schema, config, logging, test scaffold | 🔧 see below |
-| 2 | USAspending connector + ingestion | ⏳ |
+| 1 | Foundation — repo, Docker Compose, schema, config, logging, test scaffold | ✅ |
+| 2 | USAspending connector + ingestion | ✅ |
 | 3 | SEC EDGAR connector + structured model (suppliers/agencies/contracts) | ⏳ |
 | 4 | Document pipeline — chunking, local embeddings, pgvector retrieval | ⏳ |
 | 5 | Fact extraction + `LLMProvider` interface (Ollama + Claude) + tool definitions | ⏳ |
@@ -120,6 +120,17 @@ pip install -r requirements.txt
 pytest
 ```
 
+### Running ingestion
+
+```bash
+python -m pipeline.run_ingest_usaspending
+```
+
+Reads `config/demo_slice.yaml` (3 NAICS codes x 5 agencies x FY2023-2025, capped at the top
+100 awards by value per agency — a full run is ~500 awards, ~10 minutes against the live API).
+Safe to re-run: unchanged awards are deduplicated via `content_hash`, so re-running doesn't
+create duplicate rows. For a fast dev smoke run: `--max-awards-per-agency 5`.
+
 `pytest` includes integration tests that require the Postgres container to be up and healthy
 (`docker compose ps` should show it as `healthy`) — they verify the schema that actually
 applied, not just that `db/schema.sql` parses.
@@ -129,8 +140,8 @@ applied, not just that `db/schema.sql` parses.
 ```
 db/schema.sql           single-schema DDL, applied automatically by docker-compose on first init
 config/                 settings (.env loading), logging, demo_slice.yaml (the bounded data scope)
-connectors/             (Day 2+) USAspending / SEC EDGAR connectors, shared retry/pagination interface
-pipeline/                (Day 2+) CLI entrypoints: ingest, transform, entity resolution, documents
+connectors/             base.py (shared retry/backoff/pacing) + usaspending.py; sec_edgar.py Day 3
+pipeline/                raw_store.py + run_tracking.py (shared by every connector) + CLI entrypoints
 service/                 (Day 5+) SQL/vector-search queries + llm_provider.py (Ollama/Claude adapters)
 dashboard/                (Day 6+) Streamlit app, 4 pages
 mcp_server/                (Day 8, optional) 1-2 read-only MCP tools over service/

@@ -28,8 +28,12 @@ usaspending:
     end_date: "2025-09-30"
 
   # Ingestion cap: top N awards BY VALUE per agency, not a random/arbitrary cutoff.
-  # 5 agencies x 500 = up to 2,500 awards ingested -- enough for real concentration
-  # and trend analysis, small enough to run in minutes, not hours.
-  max_awards_per_agency: 500
+  # Measured during Day 2's live smoke run: ~1.2s/request (1 search call + 1 detail
+  # GET per award, each with a 0.1s pacing floor). 500/agency would be ~2,525
+  # requests, ~50 minutes -- too slow to re-run during Day 3 iteration. 100/agency
+  # (5 agencies x 100 = up to 500 awards) is ~10 minutes and still gives enough
+  # suppliers for real concentration/trend analysis. Override at the CLI with
+  # --max-awards-per-agency for a faster dev smoke run.
+  max_awards_per_agency: 100
   sort: "Award Amount"
   order: "desc"

@@ -376,3 +376,20 @@ def test_get_fiscal_year_activity_respects_naics_filter(db_conn):
     total_all = sum(r["award_count"] for r in result_all["rows"])
     total_naics = sum(r["award_count"] for r in result_naics["rows"])
     assert 0 < total_naics < total_all
+
+
+# --- Day 7 dashboard plumbing ---
+
+def test_list_documents_returns_all_11_real_documents(db_conn):
+    docs = queries.list_documents(db_conn)
+    assert len(docs) == 11
+    for d in docs:
+        assert d["document_type"] == "10-K"
+        assert d["cik"]
+        assert d["supplier_names"]  # either a real name or the "(no linked supplier)" placeholder
+
+
+def test_list_documents_shows_shared_cik_suppliers_together(db_conn):
+    docs = queries.list_documents(db_conn)
+    multi_supplier_docs = [d for d in docs if ", " in d["supplier_names"]]
+    assert len(multi_supplier_docs) >= 1  # the GD/Electric Boat shared-CIK case

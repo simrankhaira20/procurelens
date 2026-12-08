@@ -31,8 +31,8 @@ st.markdown(
 Use the sidebar to navigate:
 - **Executive Overview** — spend totals, top suppliers, concentration, activity trends
 - **Supplier Intelligence** — profile, contract history, agency distribution, SEC filings
-- **Document Intelligence** — search SEC filings, inspect extracted facts *(Day 7)*
-- **AI Business Assistant** — ask a question in natural language, cited answers *(Day 7)*
+- **Document Intelligence** — search SEC filings, inspect extracted facts
+- **AI Business Assistant** — ask a question in natural language, cited answers
 """
 )
 

@@ -63,11 +63,11 @@ schedule is tight) · 🗺️ architecturally supported, not built for the MVP
 | 2 | USAspending connector + ingestion | ✅ |
 | 3 | SEC EDGAR connector + structured model (suppliers/agencies/contracts) + analytics views | ✅ |
 | 4 | Document pipeline — extraction, section-aware chunking, local embeddings, pgvector retrieval | ✅ |
-| 5 | Fact extraction + `LLMProvider` interface (Ollama + Claude) + tool definitions | 🔧 code done, tested against mocked providers — not yet run against a real LLM (see below) |
-| 6 | AI assistant (provider-agnostic) + Executive Overview / Supplier Intelligence pages | ⏳ |
-| 7 | Document Intelligence / AI Assistant pages + visual polish | ⏳ |
-| 8 | 🧩 MCP tools and/or one Airflow DAG | ⏳ |
-| 9 | Testing & fixes | ⏳ |
+| 5 | Fact extraction + `LLMProvider` interface (Ollama + Claude) + tool definitions | ✅ run live against real Ollama (`qwen3:8b`) |
+| 6 | AI assistant (provider-agnostic) + Executive Overview / Supplier Intelligence pages | ✅ |
+| 7 | Document Intelligence / AI Assistant pages | ✅ |
+| 8 | 🧩 MCP server (5 tools, real JSON-RPC over stdio) + Airflow DAG (code only, Airflow not installed) | ✅ |
+| 9 | Testing & fixes | ✅ 254/254 tests passing, all 4 dashboard pages + MCP server live-verified |
 | 10 | Docs, screenshots, recording | ⏳ |
 
 Not implemented in the MVP, by design (see architecture review for rationale): SAM.gov
@@ -307,9 +307,13 @@ pipeline/                ingest_runner.py (shared fetch/store/track loop), raw_s
                          fact_extraction.py, CLI entrypoints
 service/                 llm_provider.py (Ollama/Claude adapters), tools.py (5 tool schemas + dispatch),
                          queries.py (the SQL behind every tool)
-dashboard/                (Day 6+) Streamlit app, 4 pages
-mcp_server/                (Day 8, optional) 1-2 read-only MCP tools over service/
-airflow/                    (Day 8, optional) one DAG wrapping the pipeline/ CLI scripts
+dashboard/                Streamlit app: Executive Overview, Supplier Intelligence,
+                         Document Intelligence, AI Business Assistant (4 pages)
+mcp_server/                (Day 8, optional) hand-rolled MCP stdio server, all 5 service/tools.py
+                         tools, real JSON-RPC 2.0 (official `mcp` SDK needs Python >=3.10;
+                         this project is 3.9 throughout, see mcp_server/server.py)
+airflow/dags/                (Day 8, optional) one DAG wrapping the pipeline/ CLI scripts --
+                         code only, Airflow itself isn't installed (see that file's docstring)
 tests/
 ```
 

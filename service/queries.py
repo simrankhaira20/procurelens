@@ -352,3 +352,28 @@ def get_fiscal_year_activity(
         "dataset_scope": DATASET_SCOPE_NOTE,
         "date_semantics_caveat": AWARD_DATE_CAVEAT,
     }
+
+
+def list_documents(conn) -> list:
+    """Every ingested document plus the supplier name(s) linked via its CIK,
+    for the Document Intelligence page's document picker. A document can
+    show more than one supplier name when its CIK is shared (see
+    db/schema.sql's documents.supplier_id comment, e.g. General Dynamics
+    Information Technology and Electric Boat Corporation)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT d.document_id, d.document_type, d.cik, d.source_url, d.retrieved_at,
+                   coalesce(
+                       string_agg(DISTINCT s.canonical_name, ', ' ORDER BY s.canonical_name),
+                       '(no linked supplier)'
+                   ) AS supplier_names
+            FROM documents d
+            LEFT JOIN supplier_external_links sel ON sel.cik = d.cik
+            LEFT JOIN suppliers s ON s.supplier_id = sel.supplier_id
+            GROUP BY d.document_id, d.document_type, d.cik, d.source_url, d.retrieved_at
+            ORDER BY d.retrieved_at DESC
+            """
+        )
+        columns = [desc[0] for desc in cur.description]
+        return [dict(zip(columns, row)) for row in cur.fetchall()]

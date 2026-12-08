@@ -17,7 +17,9 @@ anthropic>=0.40   # only exercised when MODEL_PROVIDER=anthropic
 # Day 6-7: dashboard
 streamlit>=1.38
 
-# Day 8 (optional, time-boxed): MCP server and/or one Airflow DAG.
-# Not installed by default — Airflow in particular has its own heavy, version-pinned
-# install process. See README.md "Optional: MCP and Airflow" for install instructions
-# when that day is reached.
+# Day 8 (optional, time-boxed): MCP server and one Airflow DAG.
+# mcp_server/ is hand-rolled (stdio JSON-RPC 2.0, no new dependency) because the official
+# `mcp` SDK requires Python >=3.10 and this project is 3.9 throughout -- see mcp_server/server.py.
+# airflow/ is NOT installed -- its own heavy, version-pinned install wasn't worth it for one
+# optional item; the DAG is written and structurally tested (tests/test_airflow_dag.py) but
+# not run. `pip install apache-airflow` yourself if you want to actually execute it.

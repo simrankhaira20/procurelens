@@ -263,3 +263,92 @@ def get_extracted_facts_for_document(conn, document_id) -> list:
         )
         columns = [desc[0] for desc in cur.description]
         return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def get_dataset_summary(conn) -> dict:
+    """Top-line counts for the Executive Overview page. Not an LLM tool --
+    plain dashboard plumbing, same spirit as the other read helpers above."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT
+                (SELECT count(*) FROM suppliers),
+                (SELECT count(*) FROM agencies),
+                (SELECT count(*) FROM contracts),
+                (SELECT count(*) FROM documents)
+            """
+        )
+        supplier_count, agency_count, contract_count, document_count = cur.fetchone()
+    return {
+        "supplier_count": supplier_count,
+        "agency_count": agency_count,
+        "contract_count": contract_count,
+        "document_count": document_count,
+        "dataset_scope": DATASET_SCOPE_NOTE,
+    }
+
+
+def get_supplier_contracts(conn, supplier_id) -> list:
+    """Every contract for one supplier, for the Supplier Intelligence
+    page's contract-history table. potential_value/obligated_value stay
+    separate columns here too -- same rule as everywhere else in this file."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT c.source_award_id, a.name AS agency_name, c.naics_code,
+                   c.potential_value, c.obligated_value, c.award_date, c.description
+            FROM contracts c
+            JOIN agencies a ON a.agency_id = c.agency_id
+            WHERE c.supplier_id = %s
+            ORDER BY c.obligated_value DESC NULLS LAST
+            """,
+            (supplier_id,),
+        )
+        columns = [desc[0] for desc in cur.description]
+        return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def get_fiscal_year_activity(
+    conn, naics_code: Optional[str] = None, agency_name: Optional[str] = None, min_fiscal_year: Optional[int] = None
+) -> dict:
+    """Award activity by fiscal year, for the Executive Overview trend
+    chart. Reads agency_naics_year_activity -- fiscal_year there is the US
+    federal fiscal year, not calendar year (see db/schema.sql).
+
+    min_fiscal_year matters because of the discovered scope caveat: 403 of
+    500 ingested contracts have an award_date (and therefore a fiscal_year
+    here) well before FY2023, since USAspending's ingestion-time filter
+    matched on award *activity*, not original signing date. Without a
+    floor, a naive trend chart would show decades of scatter instead of a
+    clean FY2023-2025 comparison -- see README "Discovered scope caveat"."""
+    conditions = []
+    params = []
+    if naics_code:
+        conditions.append("naics_code = %s")
+        params.append(naics_code)
+    if agency_name:
+        conditions.append("agency_name ILIKE %s")
+        params.append(f"%{agency_name}%")
+    if min_fiscal_year:
+        conditions.append("fiscal_year >= %s")
+        params.append(min_fiscal_year)
+    where_sql = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+    sql = f"""
+        SELECT fiscal_year, sum(award_count) AS award_count, sum(total_obligated_value) AS total_obligated_value
+        FROM agency_naics_year_activity
+        {where_sql}
+        GROUP BY fiscal_year
+        ORDER BY fiscal_year
+    """
+    with conn.cursor() as cur:
+        cur.execute(sql, params)
+        rows = cur.fetchall()
+
+    return {
+        "filters": {"naics_code": naics_code, "agency_name": agency_name, "min_fiscal_year": min_fiscal_year},
+        "rows": [
+            {"fiscal_year": r[0], "award_count": r[1], "total_obligated_value": float(r[2])} for r in rows
+        ],
+        "dataset_scope": DATASET_SCOPE_NOTE,
+        "date_semantics_caveat": AWARD_DATE_CAVEAT,
+    }

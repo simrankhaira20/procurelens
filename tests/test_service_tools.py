@@ -326,3 +326,53 @@ def test_call_tool_does_not_interpolate_arguments_into_sql(db_conn):
         cur.execute("SELECT count(*) FROM suppliers")
         (count,) = cur.fetchone()
     assert count > 0  # the table is still there
+
+
+# --- Day 6 dashboard plumbing: not LLM tools, just reused query functions ---
+
+def test_get_dataset_summary_matches_known_real_counts(db_conn):
+    result = queries.get_dataset_summary(db_conn)
+    assert result["contract_count"] == 500
+    assert result["agency_count"] == 5
+    assert result["supplier_count"] > 0
+    assert result["document_count"] == 11
+    assert "dataset_scope" in result
+
+
+def test_get_supplier_contracts_returns_rows_for_a_real_supplier(db_conn):
+    profile = queries.get_supplier_profile(db_conn, "ACCENTURE FEDERAL")
+    assert profile["found"] is True
+    contracts = queries.get_supplier_contracts(db_conn, profile["supplier_id"])
+    assert len(contracts) == profile["award_count"]
+    for c in contracts:
+        assert "potential_value" in c and "obligated_value" in c
+        assert "agency_name" in c
+
+
+def test_get_supplier_contracts_empty_for_unknown_supplier(db_conn):
+    import uuid
+
+    contracts = queries.get_supplier_contracts(db_conn, str(uuid.uuid4()))
+    assert contracts == []
+
+
+def test_get_fiscal_year_activity_returns_sane_rows(db_conn):
+    result = queries.get_fiscal_year_activity(db_conn)
+    assert "rows" in result
+    assert "dataset_scope" in result
+    assert "date_semantics_caveat" in result
+    for row in result["rows"]:
+        assert "fiscal_year" in row and "award_count" in row and "total_obligated_value" in row
+
+
+def test_get_fiscal_year_activity_min_fiscal_year_filters_out_earlier_rows(db_conn):
+    result = queries.get_fiscal_year_activity(db_conn, min_fiscal_year=2023)
+    assert all(row["fiscal_year"] >= 2023 for row in result["rows"])
+
+
+def test_get_fiscal_year_activity_respects_naics_filter(db_conn):
+    result_all = queries.get_fiscal_year_activity(db_conn)
+    result_naics = queries.get_fiscal_year_activity(db_conn, naics_code="541512")
+    total_all = sum(r["award_count"] for r in result_all["rows"])
+    total_naics = sum(r["award_count"] for r in result_naics["rows"])
+    assert 0 < total_naics < total_all

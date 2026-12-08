@@ -68,19 +68,20 @@ checklist: `e911912`. Hard deadline: 12 focused engineering days total.
 ### Tests
 - [x] **222/222 passing** — up from 208 (+14 new tests this pass), all actually executed, not just written
 
+### Day 6 — Ollama live, AI assistant + dashboard (pages 1-2)
+- [x] **Ollama installed** — actual local model is `qwen3:8b` (not `llama3.1:8b` as originally planned), `.env`'s `OLLAMA_MODEL` set accordingly
+- [x] Real fact extraction run against the real model: found and fixed a real validation bug (`parse_and_validate()` was wrongly rejecting a legitimately empty `named_risk_factors: []` — the model correctly returns that for excerpts with no narrative risk content, e.g. filer-classification boilerplate rather than Item 1A prose). Fixed, then reran live: **all 11/11 documents now have extracted facts** (was 2/11 before the fix), 14 total `extracted_facts` rows
+- [x] Found & fixed a real Anthropic API gap while building the assistant: Anthropic has no `role="system"` message, needs a top-level `system` param — `ClaudeProvider.generate()` now extracts it; `OllamaProvider` unaffected (accepts `role="system"` inline)
+- [x] `service/assistant.py` — bounded 2-round tool-calling loop (tools on round 1, forced text-only synthesis round 2) — avoids replicating each provider's native multi-turn tool-result wire format
+- [x] `dashboard/app.py` — landing page, real dataset counts via `service.queries.get_dataset_summary()`
+- [x] `dashboard/pages/1_executive_overview.py` — NAICS filter, spend totals, top suppliers chart, HHI concentration, FY2023+ trend chart — all via `service/queries.py`, verified live in browser against real data (500 contracts, $234.8B obligated, $330.0B potential)
+- [x] `dashboard/pages/2_supplier_intelligence.py` — name search, ambiguous-match candidate list (verified live: "Leidos" correctly surfaces 3 distinct "LEIDOS, INC." UEIs + "LEIDOS SMS INC" as separate candidates, never fuzzy-merged), full profile + contract history + agency chart + linked SEC filings (verified live: "Accenture Federal" → single match, real $4.78B/$5.76B obligated/potential, 14 contracts, SEC filing with shared-CIK caveat)
+- [x] 3 new plain query functions added to `service/queries.py` for the dashboard: `get_dataset_summary`, `get_supplier_contracts`, `get_fiscal_year_activity`
+
+### Tests (Day 6)
+- [x] **242/242 passing** — up from 222 (+20 new tests), separated: fake-provider/mocked assistant tests (9) run every time with no network dependency; **2 real-Ollama integration tests confirmed PASSED (not skipped)** via `pytest -v tests/test_assistant.py`; all fact-extraction/llm-provider/service-query tests are live-DB integration tests, run against the real Postgres container
+
 ## ⏳ Not done yet
-
-### Immediate blocker to resolve first
-- [ ] **Install Ollama** (`https://ollama.com`, then `ollama pull llama3.1:8b`) — not installed on this machine. Until then:
-  - `pipeline/fact_extraction.py` has never run against a real LLM (`extracted_facts` table is empty — 0 rows)
-  - The AI assistant (Day 6) can't be live-tested either
-  - Alternative: set `MODEL_PROVIDER=anthropic` + `ANTHROPIC_API_KEY` for a small real-cost proof instead — your call, previously deferred
-
-### Day 6 — AI assistant + dashboard (pages 1-2)
-- [ ] Provider-agnostic tool-calling loop (consumes `service/tools.py` + `service/llm_provider.py`)
-- [ ] Citation composition from tool results
-- [ ] Streamlit: Executive Overview page
-- [ ] Streamlit: Supplier Intelligence page
 
 ### Day 7 — Dashboard (pages 3-4) + polish
 - [ ] Streamlit: Document Intelligence page
@@ -114,6 +115,6 @@ checklist: `e911912`. Hard deadline: 12 focused engineering days total.
 cd ~/ai-market-intelligence
 docker compose up -d                          # bring Postgres back up
 source .venv/bin/activate
-pytest -q                                      # should show 222 passed
+pytest -q                                      # should show 242 passed
 git log --oneline -10                          # recent history
 ```

@@ -132,13 +132,20 @@ def parse_and_validate(response_text: str) -> dict:
         raise ExtractionParseError("response JSON was not an object")
 
     risk_factors = parsed.get("named_risk_factors")
-    if not isinstance(risk_factors, list) or not risk_factors:
-        raise ExtractionParseError("'named_risk_factors' missing or not a non-empty list")
+    if not isinstance(risk_factors, list):
+        raise ExtractionParseError("'named_risk_factors' missing or not a list")
     clean_factors = []
     for item in risk_factors[:MAX_RISK_FACTORS]:
         if isinstance(item, str) and item.strip():
             clean_factors.append(item.strip()[:200])
-    if not clean_factors:
+    # An empty list is a legitimate outcome: confirmed live against the real
+    # model (qwen3:8b via Ollama) returning named_risk_factors=[] for an
+    # excerpt that genuinely had no narrative risk content -- SEC
+    # filer-classification/internal-controls boilerplate, not "Item 1A"
+    # prose -- exactly the instructed behavior ("do not invent risks not
+    # mentioned"). Only a NON-EMPTY list that contained nothing usable
+    # (garbage types, not an honest "found none") is a real parse failure.
+    if risk_factors and not clean_factors:
         raise ExtractionParseError("'named_risk_factors' contained no usable strings")
 
     summary = parsed.get("risk_summary")

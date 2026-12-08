@@ -129,14 +129,24 @@ class ClaudeProvider(LLMProvider):
         self._model = settings.anthropic_model
 
     def generate(self, messages: List[Dict[str, str]], tools: Optional[List[dict]] = None) -> LLMResponse:
+        # Anthropic's API has no role="system" message -- it takes the
+        # system prompt as a separate top-level `system` param. Ollama (and
+        # the generic LLMProvider contract) accepts role="system" inline, so
+        # callers pass it that way uniformly; this is the one place that
+        # difference gets reconciled, not something every caller must know.
+        system_text = "\n\n".join(m["content"] for m in messages if m.get("role") == "system")
+        conversation = [m for m in messages if m.get("role") != "system"]
+
         kwargs: Dict[str, Any] = {}
         if tools:
             kwargs["tools"] = tools  # already Anthropic's native shape, no translation needed
+        if system_text:
+            kwargs["system"] = system_text
 
         response = self._client.messages.create(
             model=self._model,
             max_tokens=1024,
-            messages=messages,
+            messages=conversation,
             **kwargs,
         )
         text = "".join(block.text for block in response.content if block.type == "text")

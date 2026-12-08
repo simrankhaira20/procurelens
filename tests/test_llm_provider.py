@@ -226,6 +226,36 @@ def test_claude_passes_tools_unchanged_no_translation(claude_provider):
     assert mock_client.messages.create.call_args.kwargs["tools"] == [tool]
 
 
+def test_claude_extracts_system_role_message_into_top_level_system_param(claude_provider):
+    """Anthropic's API has no role='system' message -- it takes a separate
+    top-level `system` kwarg. Callers (e.g. the Day 6 assistant) pass a
+    system message inline like Ollama accepts; Claude must reconcile that
+    difference itself, not require every caller to know about it."""
+    provider, mock_client = claude_provider
+    mock_client.messages.create.return_value = Mock(content=[_fake_text_block("ok")])
+
+    provider.generate(
+        [
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "Hello"},
+        ]
+    )
+
+    call_kwargs = mock_client.messages.create.call_args.kwargs
+    assert call_kwargs["system"] == "You are a helpful assistant."
+    assert call_kwargs["messages"] == [{"role": "user", "content": "Hello"}]
+    assert all(m.get("role") != "system" for m in call_kwargs["messages"])
+
+
+def test_claude_omits_system_param_when_no_system_message_given(claude_provider):
+    provider, mock_client = claude_provider
+    mock_client.messages.create.return_value = Mock(content=[_fake_text_block("ok")])
+
+    provider.generate([{"role": "user", "content": "Hello"}])
+
+    assert "system" not in mock_client.messages.create.call_args.kwargs
+
+
 # --- get_provider() factory: the actual provider-isolation guarantee ---------
 
 def test_get_provider_returns_ollama_by_default():

@@ -50,9 +50,15 @@ def test_missing_named_risk_factors_raises():
         parse_and_validate('{"risk_summary": "Summary only."}')
 
 
-def test_empty_named_risk_factors_list_raises():
-    with pytest.raises(ExtractionParseError):
-        parse_and_validate('{"named_risk_factors": [], "risk_summary": "Summary."}')
+def test_empty_named_risk_factors_list_is_a_legitimate_outcome_not_a_failure():
+    """Confirmed live against the real model (qwen3:8b via Ollama): a chunk
+    that turns out to be SEC filer-classification/internal-controls
+    boilerplate, not narrative risk text, legitimately produces
+    named_risk_factors=[] -- the model correctly following "do not invent
+    risks not mentioned", not a parsing failure."""
+    result = parse_and_validate('{"named_risk_factors": [], "risk_summary": "No specific risks named in this excerpt."}')
+    assert result["named_risk_factors"] == []
+    assert result["risk_summary"] == "No specific risks named in this excerpt."
 
 
 def test_missing_risk_summary_raises():
@@ -190,6 +196,30 @@ def test_extract_facts_writes_correct_fact_class_split(db_conn, cleanup):
     assert all(r[0] == "extracted_fact" for r in risk_rows)
     assert len(summary_rows) == 1
     assert summary_rows[0][0] == "model_interpretation"
+
+
+def test_extract_facts_handles_zero_risk_factors_as_processed_not_failed(db_conn, cleanup):
+    """End-to-end version of the real finding: a valid response with an
+    empty named_risk_factors list must produce status='processed' with
+    just the summary fact, never status/error-as-failed."""
+    document_id = _insert_document_with_chunks(
+        db_conn, [("Item 1A. Risk Factors", "Boilerplate SEC filer classification disclosure text.")]
+    )
+    provider = _FakeProvider(
+        '{"named_risk_factors": [], "risk_summary": "No specific risks named in this excerpt."}'
+    )
+
+    result = fact_extraction.extract_facts_for_document(db_conn, provider, document_id)
+
+    assert result["status"] == "processed"
+    assert result["facts"] == 1  # summary only, zero risk-factor rows
+
+    with db_conn.cursor() as cur:
+        cur.execute(
+            "SELECT fact_class, fact_type FROM extracted_facts WHERE document_id = %s", (document_id,)
+        )
+        rows = cur.fetchall()
+    assert rows == [("model_interpretation", "risk_summary")]
 
 
 def test_document_with_no_chunks_is_empty_not_failed(db_conn, cleanup):

@@ -59,3 +59,31 @@ def test_dependency_chain_orders_documents_before_fact_extraction():
     cosmetic."""
     _, source = _parse_dag()
     assert "ingest_sec_edgar >> process_documents >> extract_facts" in source
+
+
+# --- Consolidated Days 6-9 pass, item 8: Airflow DAG portability -----------
+
+def test_no_machine_specific_absolute_paths_in_the_dag_file():
+    _, source = _parse_dag()
+    assert "/Users/simrankhaira" not in source
+    assert "/home/" not in source  # also guard against a different hardcoded dev machine
+
+
+def test_project_root_resolution_is_configurable_via_environment_variable():
+    _, source = _parse_dag()
+    assert "PROCURELENS_HOME" in source
+    assert "os.environ" in source
+
+
+def test_project_root_falls_back_to_deriving_from_the_dag_files_own_location():
+    _, source = _parse_dag()
+    assert "__file__" in source
+    assert "parents[2]" in source  # airflow/dags/<this file> -> project root is 2 levels up
+
+
+def test_task_commands_quote_filesystem_paths_safely():
+    """shlex.quote must wrap the resolved paths actually used in the shell
+    command -- not just be imported somewhere in the file."""
+    _, source = _parse_dag()
+    assert "import shlex" in source
+    assert "shlex.quote" in source

@@ -80,16 +80,21 @@ with right:
 
 st.divider()
 
-st.subheader("Award Activity by Fiscal Year")
 trend = queries.get_fiscal_year_activity(conn, naics_code=naics_filter, min_fiscal_year=2023)
+# Title and caveat both come from the query function itself (chart_title /
+# date_semantics_caveat), not hardcoded here -- this chart groups by
+# original award_date, not actual procurement activity, and the title must
+# never drift from that fact. See service/queries.py's ORIGINAL_AWARD_DATE_CAVEAT.
+st.subheader(trend["chart_title"])
 st.caption(trend["date_semantics_caveat"])
 if trend["rows"]:
     trend_df = pd.DataFrame(trend["rows"]).set_index("fiscal_year")[["total_obligated_value"]]
     st.bar_chart(trend_df)
 else:
-    st.info("No award activity in FY2023 or later for this filter.")
+    st.info("No awards signed in FY2023 or later for this filter.")
 st.caption(
     "Bounded to FY2023+ deliberately: the full ingested sample includes contracts whose "
     "original award_date goes back to 1998 (USAspending's filter matched award activity, "
-    "not signing date) — an unbounded chart would show decades of scatter, not a trend."
+    "not signing date) — an unbounded chart would show decades of scatter, not this "
+    "signing-date distribution."
 )

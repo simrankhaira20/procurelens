@@ -33,6 +33,28 @@ AWARD_DATE_CAVEAT = (
     "reinterpret it as a modification/activity date."
 )
 
+# Consolidated Days 6-9 quality pass, item 1: the stored USAspending payload
+# has no modification/action-date field to group by instead -- confirmed by
+# inspecting a real stored raw_records.payload (and its nested
+# latest_transaction_contract_data), which carries date_signed but no
+# action_date, modification_number, or last_modified_date. award_date IS
+# date_signed (see pipeline/transform.py), so grouping by fiscal_year here
+# is grouping by ORIGINAL SIGNING DATE, not recent procurement activity --
+# despite agency_naics_year_activity's own name. This caveat (and
+# CHART_TITLE below, which the dashboard renders verbatim rather than
+# hardcoding its own title) is the honest correction for that: no activity
+# date is manufactured or inferred.
+ORIGINAL_AWARD_DATE_CHART_TITLE = "Original Award-Date Distribution in the Ingested Sample"
+ORIGINAL_AWARD_DATE_CAVEAT = (
+    "This groups contracts by their ORIGINAL award_date (date_signed) -- the only date "
+    "available in the ingested USAspending payload; there is no modification/activity date "
+    "in the stored data to group by instead. It is the distribution of original signing "
+    "dates within this bounded sample, NOT a measure of actual procurement activity during "
+    "FY2023-2025: USAspending's ingestion-time filter matched on award activity (including "
+    "later modifications), so a contract originally signed well before FY2023 can still "
+    "appear here if it was modified during that window."
+)
+
 
 def get_supplier_profile(conn, supplier_name: str) -> dict:
     with conn.cursor() as cur:
@@ -311,16 +333,23 @@ def get_supplier_contracts(conn, supplier_id) -> list:
 def get_fiscal_year_activity(
     conn, naics_code: Optional[str] = None, agency_name: Optional[str] = None, min_fiscal_year: Optional[int] = None
 ) -> dict:
-    """Award activity by fiscal year, for the Executive Overview trend
-    chart. Reads agency_naics_year_activity -- fiscal_year there is the US
-    federal fiscal year, not calendar year (see db/schema.sql).
+    """Original-award-date distribution by fiscal year, for the Executive
+    Overview chart. Reads agency_naics_year_activity -- fiscal_year there
+    is the US federal fiscal year, not calendar year (see db/schema.sql).
+
+    NOT an activity trend despite the view's name: fiscal_year here is
+    derived from award_date (date_signed), the only date in the ingested
+    payload -- see ORIGINAL_AWARD_DATE_CAVEAT above for why no activity
+    date is substituted. The returned chart_title/caveat fields are the
+    single source of truth for how the dashboard labels this chart; it
+    must never carry its own hardcoded "activity" title.
 
     min_fiscal_year matters because of the discovered scope caveat: 403 of
     500 ingested contracts have an award_date (and therefore a fiscal_year
     here) well before FY2023, since USAspending's ingestion-time filter
     matched on award *activity*, not original signing date. Without a
-    floor, a naive trend chart would show decades of scatter instead of a
-    clean FY2023-2025 comparison -- see README "Discovered scope caveat"."""
+    floor, a naive chart would show decades of scatter instead of a clean
+    FY2023-2025 comparison -- see README "Discovered scope caveat"."""
     conditions = []
     params = []
     if naics_code:
@@ -349,8 +378,9 @@ def get_fiscal_year_activity(
         "rows": [
             {"fiscal_year": r[0], "award_count": r[1], "total_obligated_value": float(r[2])} for r in rows
         ],
+        "chart_title": ORIGINAL_AWARD_DATE_CHART_TITLE,
         "dataset_scope": DATASET_SCOPE_NOTE,
-        "date_semantics_caveat": AWARD_DATE_CAVEAT,
+        "date_semantics_caveat": ORIGINAL_AWARD_DATE_CAVEAT,
     }
 
 

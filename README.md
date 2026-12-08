@@ -67,7 +67,7 @@ schedule is tight) · 🗺️ architecturally supported, not built for the MVP
 | 6 | AI assistant (provider-agnostic) + Executive Overview / Supplier Intelligence pages | ✅ |
 | 7 | Document Intelligence / AI Assistant pages | ✅ |
 | 8 | 🧩 MCP server (5 tools, real JSON-RPC over stdio) + Airflow DAG (code only, Airflow not installed) | ✅ |
-| 9 | Testing & fixes | ✅ 254/254 tests passing, all 4 dashboard pages + MCP server live-verified |
+| 9 | Testing & fixes, consolidated quality pass | ✅ 283/283 tests passing, all 4 dashboard pages + MCP server + a real-Ollama conversational follow-up live-verified |
 | 10 | Docs, screenshots, recording | ⏳ |
 
 Not implemented in the MVP, by design (see architecture review for rationale): SAM.gov

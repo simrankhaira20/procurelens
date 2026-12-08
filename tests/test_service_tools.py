@@ -378,6 +378,47 @@ def test_get_fiscal_year_activity_respects_naics_filter(db_conn):
     assert 0 < total_naics < total_all
 
 
+# --- Consolidated Days 6-9 pass, item 1: fiscal-year chart must be honest
+# about grouping by original award_date (date_signed), not actual activity ---
+
+def test_get_fiscal_year_activity_title_and_caveat_disclose_original_signing_date(db_conn):
+    result = queries.get_fiscal_year_activity(db_conn)
+    assert result["chart_title"] == queries.ORIGINAL_AWARD_DATE_CHART_TITLE
+    assert "Original Award-Date" in result["chart_title"]
+    assert "activity" not in result["chart_title"].lower()
+    caveat = result["date_semantics_caveat"]
+    assert "original" in caveat.lower() and "award_date" in caveat
+    assert "NOT a measure of actual procurement activity" in caveat
+
+
+def test_get_fiscal_year_activity_rows_actually_match_a_direct_award_date_groupby(db_conn):
+    """Proves the chart's grouping really is award_date (date_signed), not
+    some other date -- cross-checks against a direct query on contracts
+    using the same US federal fiscal-year math as db/schema.sql, rather
+    than trusting the view's own name."""
+    result = queries.get_fiscal_year_activity(db_conn, naics_code="541512")
+    with db_conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT
+                (CASE WHEN extract(MONTH FROM award_date) >= 10
+                      THEN extract(YEAR FROM award_date) + 1
+                      ELSE extract(YEAR FROM award_date) END) AS fiscal_year,
+                count(*), coalesce(sum(obligated_value), 0)
+            FROM contracts
+            WHERE naics_code = '541512'
+            GROUP BY fiscal_year
+            ORDER BY fiscal_year
+            """
+        )
+        direct_rows = {int(r[0]): (r[1], float(r[2])) for r in cur.fetchall()}
+
+    for row in result["rows"]:
+        expected_count, expected_obligated = direct_rows[row["fiscal_year"]]
+        assert row["award_count"] == expected_count
+        assert row["total_obligated_value"] == pytest.approx(expected_obligated)
+
+
 # --- Day 7 dashboard plumbing ---
 
 def test_list_documents_returns_all_11_real_documents(db_conn):

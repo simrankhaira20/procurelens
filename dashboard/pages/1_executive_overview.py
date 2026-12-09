@@ -29,7 +29,12 @@ page_shell(
     active_nav="pages/1_executive_overview.py",
 )
 
-conn = get_connection()
+try:
+    conn = get_connection()
+except Exception:
+    logger.exception("Failed to connect to the database")
+    error_state("Something went wrong connecting to the database. Please try again.")
+    st.stop()
 tokens = get_tokens()
 
 NAICS_CHOICES = {
@@ -91,7 +96,8 @@ def _render_page(conn, naics_filter) -> None:
             display_df = df.copy()
             display_df["total_obligated_value"] = display_df["total_obligated_value"].map(format_currency_exact)
             display_df.columns = ["Supplier", "UEI", "Obligated Value", "Awards"]
-            styled_dataframe(display_df)
+            with st.expander("Show supplier table"):
+                styled_dataframe(display_df)
         else:
             st.info("No suppliers match this filter.", icon=":material/search_off:")
 

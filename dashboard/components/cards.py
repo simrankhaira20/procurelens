@@ -3,6 +3,8 @@ methodology/caveat disclosure, and empty/error/loading states. These
 only format and lay out values/text already produced elsewhere -- no
 new metrics or copy claims are introduced here."""
 
+import html
+
 import streamlit as st
 
 from .theme import get_tokens
@@ -46,6 +48,22 @@ def methodology_disclosure(caveats: list, title: str = "Methodology & scope") ->
     with st.expander(title, expanded=False):
         for caveat in caveats:
             st.markdown(f"- {caveat}")
+
+
+def escaped_identity_block(tokens: dict, canonical_name, uei) -> str:
+    """HTML for a colored "Canonical name / UEI" block, for callers that
+    pass it through st.markdown(..., unsafe_allow_html=True). Both values
+    are escaped before interpolation: canonical_name and uei are database-
+    derived (ultimately from USAspending's own supplier-name text), never
+    sanitized at ingestion, so a value containing markup must render as
+    literal text here, not execute as HTML."""
+    safe_canonical_name = html.escape(str(canonical_name))
+    safe_uei = html.escape(str(uei))
+    return (
+        f"<div style='color:{tokens['text_primary']};'>"
+        f"<b>Canonical name</b>: {safe_canonical_name}<br>"
+        f"<b>UEI</b>: <code>{safe_uei}</code></div>"
+    )
 
 
 def empty_state(message: str, icon: str = ":material/search_off:") -> None:

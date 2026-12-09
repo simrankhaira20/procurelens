@@ -11,7 +11,13 @@ import pandas as pd
 import streamlit as st
 
 from dashboard.components.badges import fact_class_badge
-from dashboard.components.cards import card_header, empty_state, error_state, methodology_disclosure
+from dashboard.components.cards import (
+    card_header,
+    empty_state,
+    error_state,
+    escaped_identity_block,
+    methodology_disclosure,
+)
 from dashboard.components.charts import horizontal_bar_chart
 from dashboard.components.formatting import format_currency_compact, format_currency_exact, format_integer
 from dashboard.components.layout import page_shell
@@ -31,7 +37,12 @@ page_shell(
     active_nav="pages/2_supplier_intelligence.py",
 )
 
-conn = get_connection()
+try:
+    conn = get_connection()
+except Exception:
+    logger.exception("Failed to connect to the database")
+    error_state("Something went wrong connecting to the database. Please try again.")
+    st.stop()
 tokens = get_tokens()
 
 SUGGESTIONS = ["Leidos", "Accenture Federal", "CACI", "Lockheed Martin"]
@@ -101,9 +112,7 @@ def _render_overview_tab() -> None:
     st.markdown("<div style='margin-top:0.8rem;'></div>", unsafe_allow_html=True)
     with st.container(border=True):
         st.markdown(
-            f"<div style='color:{tokens['text_primary']};'>"
-            f"<b>Canonical name</b>: {profile['canonical_name']}<br>"
-            f"<b>UEI</b>: <code>{profile['uei']}</code></div>",
+            escaped_identity_block(tokens, profile["canonical_name"], profile["uei"]),
             unsafe_allow_html=True,
         )
         if profile["cik_links"]:

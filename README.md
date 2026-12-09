@@ -9,9 +9,10 @@ a combination of SQL analytics and document retrieval (pgvector). The LLM behind
 is swappable — a local Ollama model by default, Anthropic Claude as an optional upgrade — so the
 whole project runs and demos with zero API spend.
 
-Portfolio project. Built end-to-end in a focused 8-10 day effort, hard cap 12 days. See
-"Status" below for exactly what's implemented, tested, or still to come — nothing in this
-README describes functionality that hasn't actually been built and run.
+Portfolio project. Core build was a focused 8-10 day effort (hard cap 12 days), followed by a
+UI/UX redesign pass and a public-release security/privacy hardening pass. See "Status" below
+for exactly what's implemented, tested, or still to come — nothing in this README describes
+functionality that hasn't actually been built and run.
 
 ## Why this vertical
 
@@ -68,7 +69,9 @@ schedule is tight) · 🗺️ architecturally supported, not built for the MVP
 | 7 | Document Intelligence / AI Assistant pages | ✅ |
 | 8 | 🧩 MCP server (5 tools, real JSON-RPC over stdio) + Airflow DAG (code only, Airflow not installed) | ✅ |
 | 9 | Testing & fixes, consolidated quality pass | ✅ 283/283 tests passing, all 4 dashboard pages + MCP server + a real-Ollama conversational follow-up live-verified |
-| 10 | Docs, screenshots, recording | ⏳ |
+| — | UI/UX redesign — component library, all 5 dashboard pages, Plotly charts, dark theme default | ✅ 320/320 tests passing, live-verified in both themes |
+| — | Public-release security, privacy & repository hardening pass | ✅ secrets audit (gitleaks, none found), sanitized error handling on all 5 pages, `.gitignore` hardening, docs accuracy pass, 322/322 tests passing |
+| 10 | Screenshots, demo recording, final docs polish | ⏳ |
 
 Not implemented in the MVP, by design (see architecture review for rationale): SAM.gov
 connector, PDF/OCR ingestion, full obligation-modification history, automated (non-manual)
@@ -119,17 +122,21 @@ tool schemas and the same `service/` functions; only the adapter talking to the 
 | | `ollama` (default) | `anthropic` (optional) |
 |---|---|---|
 | Cost | Free, fully local | Pay-per-token |
-| Setup | Install [Ollama](https://ollama.com), `ollama pull llama3.1:8b` | Set `ANTHROPIC_API_KEY` |
-| Tool-calling | Supported by Ollama's `/api/chat` for tool-capable models; smaller local models are more prone to malformed arguments or skipping a needed tool call than Claude | Native, generally more reliable with multi-step tool chains |
-| Answer quality | Good enough for structured lookups; expect shorter, less nuanced synthesis on open-ended questions | Stronger synthesis and citation composition, especially combining multiple tool results |
+| Setup | Install [Ollama](https://ollama.com), pull a tool-capable model (this project was run and tested against `qwen3:8b`; `.env.example` defaults to `llama3.1:8b` as a generic placeholder — either works) | Set `ANTHROPIC_API_KEY` |
+| Tool-calling | Supported by Ollama's `/api/chat` for tool-capable models; verified live — malformed/invalid arguments are caught and handled safely rather than crashing | Native, generally more reliable with multi-step tool chains |
+| Answer quality | Verified live: tool-call results cross-checked digit-for-digit against direct `service/queries.py` calls (not hallucinated), correctly resolves pronouns/implicit subjects via conversational history, correctly carries dataset-scope caveats into its answers | Not run live in this project — Ollama has been the default throughout; Claude support is implemented and unit-tested behind the same interface, but its answer quality hasn't been exercised against this dataset |
 
-Those quality claims are still provisional: Day 5 built `service/llm_provider.py` and
-verified it against mocked HTTP (Ollama) and a mocked Anthropic client (Claude) — including a
-dedicated test (`test_ollama_provider_never_touches_anthropic`) proving `ClaudeProvider` is
-never constructed when `MODEL_PROVIDER=ollama`, not merely unused. What's **not** yet verified
-is real tool-calling quality on either backend: this machine doesn't have Ollama installed, so
-`pipeline/fact_extraction.py` (the first real consumer of this interface) hasn't run against a
-live model yet. The table above will be corrected once it has. Switch providers with one setting:
+`service/llm_provider.py` is unit-tested against mocked HTTP (Ollama) and a mocked Anthropic
+client (Claude) — including a dedicated test (`test_ollama_provider_never_touches_anthropic`)
+proving `ClaudeProvider` is never constructed when `MODEL_PROVIDER=ollama`, not merely unused.
+Beyond that, real tool-calling quality has been verified live against a real local Ollama
+model: `pipeline/fact_extraction.py` ran against all 11 real documents, the AI assistant
+answered multi-turn questions (including follow-ups resolved only through conversation
+history) with answers cross-checked against direct query results, and the dashboard's AI
+Assistant page was verified against both a working and a deliberately-unreachable Ollama
+endpoint. Claude (`anthropic`) is implemented and unit-tested but has not been run live against
+this dataset — the project was built and demoed entirely on the zero-cost Ollama path. Switch
+providers with one setting:
 
 ```bash
 MODEL_PROVIDER=ollama      # or: anthropic
@@ -172,6 +179,33 @@ grounded in exactly ONE selected excerpt per document (`pick_source_chunk`), not
 full-document analysis; `fact_class='extracted_fact'` means the model found that risk factor
 named in the excerpt it was shown, not that it's independently verified.
 
+## Dashboard
+
+Five Streamlit pages, all built on a shared `dashboard/components/` library (formatting,
+theming, typography, navigation, layout, KPI cards, badges, charts, tables, insight text) so
+visual language and number formatting are defined once, not reimplemented per page:
+
+- **Home** (`dashboard/app.py`) — top-line KPIs, navigation into the other pages, deterministic
+  "what stands out" insights computed from the same `service/queries.py` functions every other
+  page uses.
+- **Market Overview** (`pages/1_executive_overview.py`) — spend totals, top suppliers, HHI
+  concentration, and the award-date trend chart.
+- **Supplier Intelligence** (`pages/2_supplier_intelligence.py`) — search a supplier by name,
+  tabbed Overview / Contracts / Financial Filings / Risk & Evidence view.
+- **Document Intelligence** (`pages/3_document_intelligence.py`) — semantic search over SEC
+  filing text, with an extracted-facts inspector per document.
+- **AI Business Assistant** (`pages/4_ai_assistant.py`) — chat UI over the tool-calling loop,
+  showing which provider/model answered and which tools it called.
+
+Charts are Plotly (horizontal bar charts, themed to match light/dark mode); the theme defaults
+to dark and is user-togglable per session via `st.session_state`. Every number shown goes
+through `dashboard/components/formatting.py`, which handles `decimal.Decimal` (psycopg's native
+type for Postgres `NUMERIC` columns) correctly rather than rendering a placeholder. Run it with:
+
+```bash
+streamlit run dashboard/app.py
+```
+
 ## Local setup
 
 Requires Docker Desktop (for Postgres + pgvector), Python 3.9+, and — for the AI assistant on
@@ -186,6 +220,21 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 pytest
 ```
+
+### Environment variables
+
+All of these live in `.env` (copied from `.env.example`, never committed — see
+`.gitignore`). None of the values in `.env.example` are real credentials; they're the same
+trivial local-dev defaults `docker-compose.yml` already falls back to.
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` / `POSTGRES_PORT` | Yes | Local Postgres container credentials — only reachable from `localhost`, not a deployed secret |
+| `DATABASE_URL` | Yes | Full connection string the Python app uses; must match the Postgres settings above |
+| `MODEL_PROVIDER` | Yes | `ollama` (default, zero-cost) or `anthropic` |
+| `OLLAMA_BASE_URL` / `OLLAMA_MODEL` | Only if `MODEL_PROVIDER=ollama` | Where Ollama is running and which pulled model to call |
+| `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` | Only if `MODEL_PROVIDER=anthropic` | Leave blank to stay on Ollama; never commit a real key |
+| `SEC_EDGAR_USER_AGENT` | Yes (for ingestion) | SEC EDGAR requires a descriptive, identifying User-Agent or it returns HTTP 403 — use your own contact info, not a placeholder, if you run real ingestion |
 
 ### Running ingestion
 
@@ -226,6 +275,38 @@ python -m pipeline.run_fact_extraction     # extract named risk factors + a risk
 `pytest` includes integration tests that require the Postgres container to be up and healthy
 (`docker compose ps` should show it as `healthy`) — they verify the schema that actually
 applied, not just that `db/schema.sql` parses.
+
+### Running the MCP server (optional)
+
+`mcp_server/server.py` is a hand-rolled MCP server speaking real JSON-RPC 2.0 over stdio — the
+official `mcp` Python SDK requires Python ≥3.10, and this project is 3.9 throughout, so the
+(simple, well-documented) wire protocol is implemented directly instead. It exposes the same 5
+tools (`service/tools.py`) the AI assistant uses, so a metric can't diverge between surfaces.
+Run it as a subprocess driven by an MCP-compatible client, or exercise it directly:
+
+```bash
+python -m mcp_server.server
+```
+
+It reads one newline-delimited JSON-RPC message per line from stdin and writes responses to
+stdout; all logging goes to stderr only, so stdout never carries anything but the protocol
+(`tests/test_mcp_server.py` spawns it as a real subprocess and verifies this). There is no
+authentication layer — this is a local development tool, not something to expose on a network
+port.
+
+### Airflow integration (code only — not installed or run)
+
+`airflow/dags/procurelens_pipeline.py` wraps the 4 `pipeline/run_*.py` CLI scripts in
+dependency order. **Airflow itself is not installed anywhere in this project** — that was a
+deliberate scope decision (a heavy, version-pinned install wasn't worth it for one optional
+item). The DAG is verified by `tests/test_airflow_dag.py` via AST-based structural checks
+(syntax validity, expected task ids, dependency chain, every referenced `pipeline.*` module
+actually existing) — this proves the file is structurally sound, not that a running Airflow
+scheduler has ever actually executed it. The project root resolves via the
+`PROCURELENS_HOME` environment variable if set, falling back to deriving it from the DAG
+file's own location — never a hardcoded path — and task commands invoke the resolved venv's
+`python` directly. A distributed Airflow executor would need the repo, its venv, and `.env` available on
+the worker, not just the scheduler — this is documented in the DAG file but not solved here.
 
 ## Document pipeline (Day 4)
 
@@ -294,6 +375,68 @@ optional `supplier_id` filter resolved through `supplier_external_links.cik` —
 (General Dynamics Information Technology and Electric Boat Corporation both correctly surface
 the same GD 10-K).
 
+## Security and configuration
+
+- **Never commit a real `.env`.** `.gitignore` blocks `.env` and any `.env.*` variant except
+  `.env.example` (which contains only placeholder/local-dev values, never a real credential).
+  It also blocks local database dumps (`*.dump`, `*.sqlite*`, `*.db`, `pgdata/`), logs, and
+  Streamlit's own local secrets/credentials files.
+- **Secrets audit**: this repository was scanned with [gitleaks](https://github.com/gitleaks/gitleaks)
+  across both the full git history (`--log-opts="--all"`) and the working tree, including
+  gitignored/untracked files. No real secrets were found. The only Postgres/API-key-shaped
+  strings present anywhere are the placeholder values in `.env.example` and
+  `docker-compose.yml`'s local dev defaults.
+- **Error handling is sanitized for public use.** Every dashboard page catches unexpected
+  exceptions, logs the real detail locally (stderr) for debugging, and shows the user a generic
+  message — no stack trace, SQL, file path, or database connection detail (host/user/port) is
+  ever rendered in the UI. The AI assistant sanitizes tool-execution errors the same way before
+  they reach the model. `.streamlit/config.toml` also sets `client.showErrorDetails = "none"` —
+  Streamlit's own default (`"full"`) would otherwise render a complete traceback for *any*
+  uncaught exception, independent of each page's try/except handling.
+- **SEC filing text passed to the LLM is treated as untrusted evidence, not instructions** — an
+  explicit system-prompt instruction defends against basic prompt injection via retrieved
+  document text.
+- **If you fork or extend this project**: rotate any credential before reusing it in a context
+  beyond local development, and don't reuse the `.env.example` Postgres password anywhere real
+  — it's a placeholder, not a secret, but it's also not meant for production use as-is.
+
+## Known limitations
+
+- **Bounded sample, not a comprehensive database.** The ingested data covers 3 NAICS codes
+  (541512, 541330, 541611), 5 federal agencies, capped at roughly the top 100 awards by value
+  per agency (~500 contracts total, ~185 suppliers, 11 SEC filings). Every tool result and
+  dashboard page states this via `dataset_scope`/methodology disclosures — it is not a
+  comprehensive ranking of federal procurement.
+- **USAspending's ingestion filter matches award *activity*, not original signing date.** 403
+  of 500 ingested contracts have an original `award_date` before FY2023 (some as early as
+  1998) because an old award with a recent modification still matched the filter. Trend charts
+  are explicitly bounded to FY2023+ and labeled by original award-date, not procurement
+  activity — see "Metric definitions" above.
+- **`potential_value` (ceiling) and `obligated_value` (committed-to-date) are never revenue.**
+  Neither is cash received or recognized by the supplier. 5 of 500 contracts have
+  `obligated_value` > `potential_value` — a real upstream USAspending data quality issue,
+  preserved as-is rather than "corrected."
+- **UEI → SEC CIK linkage is hand-curated** (`config/sec_links.yaml`), not an automated
+  entity-resolution system. It covers the suppliers this demo slice needed and does not
+  generalize to arbitrary companies.
+- **Fact extraction is single-excerpt, not full-document analysis.** `pick_source_chunk` picks
+  one chunk per document (risk-labeled preferred, else longest); a listed fact means the model
+  found that item named in that excerpt, not that it has been independently verified. No
+  confidence score is stored — neither provider gives a calibrated signal in this MVP.
+- **Supplier identity is resolved by exact UEI match only.** Two legally-identical names with
+  different UEIs are never merged (e.g. two distinct "BOOZ ALLEN HAMILTON INC" rows).
+- **HHI concentration excludes de-obligated (net ≤ 0) suppliers** from both numerator and
+  denominator; a NAICS where every supplier nets ≤ 0 is omitted entirely rather than emitting a
+  misleading value.
+- **Airflow is not installed or run anywhere in this project** — the DAG is code-reviewed and
+  structurally tested (AST-based), never executed by a real scheduler. See "Airflow
+  integration" above.
+- **Claude (`anthropic` provider) has not been run live against this dataset.** It's
+  implemented and unit-tested behind the same `LLMProvider` interface Ollama uses, but all live
+  verification in this project used the zero-cost Ollama path.
+- **No SAM.gov connector, no PDF/OCR ingestion, no full obligation-modification history.** Out
+  of scope for this MVP by design, not a bug.
+
 ## Repository layout
 
 ```
@@ -307,14 +450,16 @@ pipeline/                ingest_runner.py (shared fetch/store/track loop), raw_s
                          fact_extraction.py, CLI entrypoints
 service/                 llm_provider.py (Ollama/Claude adapters), tools.py (5 tool schemas + dispatch),
                          queries.py (the SQL behind every tool)
-dashboard/                Streamlit app: Executive Overview, Supplier Intelligence,
-                         Document Intelligence, AI Business Assistant (4 pages)
-mcp_server/                (Day 8, optional) hand-rolled MCP stdio server, all 5 service/tools.py
+dashboard/                Streamlit app (5 pages: Home, Market Overview, Supplier Intelligence,
+                         Document Intelligence, AI Business Assistant) + components/ (shared
+                         formatting, theming, layout, charts, tables, cards, badges, insights)
+mcp_server/                (optional) hand-rolled MCP stdio server, all 5 service/tools.py
                          tools, real JSON-RPC 2.0 (official `mcp` SDK needs Python >=3.10;
                          this project is 3.9 throughout, see mcp_server/server.py)
-airflow/dags/                (Day 8, optional) one DAG wrapping the pipeline/ CLI scripts --
+airflow/dags/                (optional) one DAG wrapping the pipeline/ CLI scripts --
                          code only, Airflow itself isn't installed (see that file's docstring)
-tests/
+tests/                     322 tests covering connectors, pipeline, service layer, dashboard
+                         components, MCP server (real subprocess), and Airflow DAG structure
 ```
 
 ## Example business questions (target — being validated as pages ship)

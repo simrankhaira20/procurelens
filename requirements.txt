@@ -17,6 +17,11 @@ anthropic>=0.40   # only exercised when MODEL_PROVIDER=anthropic
 # Day 6-7: dashboard
 streamlit>=1.38
 
+# UI/UX redesign: reusable presentation-layer component library (dashboard/components/)
+# -- pure formatting/layout/theming helpers over existing service/queries.py results,
+# introduces no new metrics, data sources, or backend dependencies.
+plotly>=5.18   # dashboard/components/charts.py: horizontal bar charts, themed for light/dark
+
 # Day 8 (optional, time-boxed): MCP server and one Airflow DAG.
 # mcp_server/ is hand-rolled (stdio JSON-RPC 2.0, no new dependency) because the official
 # `mcp` SDK requires Python >=3.10 and this project is 3.9 throughout -- see mcp_server/server.py.

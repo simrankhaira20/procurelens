@@ -10,21 +10,36 @@ import logging
 import streamlit as st
 
 from config.settings import settings
+from dashboard.components.cards import card_header, error_state
+from dashboard.components.layout import page_shell
 from dashboard.db import get_connection
 from service.assistant import ask
 
 logger = logging.getLogger(__name__)
 
 st.set_page_config(page_title="AI Business Assistant — ProcureLens", page_icon="🤖", layout="wide")
-conn = get_connection()
-
-st.title("AI Business Assistant")
-st.caption(
-    f"Running on **{settings.model_provider}**"
-    + (f" (`{settings.ollama_model}`)" if settings.model_provider == "ollama" else f" (`{settings.anthropic_model}`)")
-    + " — ask about contract spend, top suppliers, concentration, or supplier SEC filings. "
-    "Every number comes from a SQL tool call, never from the model estimating."
+page_shell(
+    title="AI Business Assistant",
+    subtitle="Ask about contract spend, top suppliers, concentration, or supplier SEC filings — "
+    "every number comes from a SQL tool call, never from the model estimating.",
+    active_nav="pages/4_ai_assistant.py",
 )
+
+try:
+    conn = get_connection()
+except Exception:
+    logger.exception("Failed to connect to the database")
+    error_state("Something went wrong connecting to the database. Please try again.")
+    st.stop()
+
+model_label = settings.ollama_model if settings.model_provider == "ollama" else settings.anthropic_model
+st.caption(f"Running on **{settings.model_provider}** (`{model_label}`)")
+
+SUGGESTED_PROMPTS = [
+    "Who are the top suppliers by obligated value?",
+    "How concentrated is the market for computer systems design (541512)?",
+    "What risks has CACI disclosed in its SEC filings?",
+]
 
 
 def _render_tool_calls_and_citations(tool_calls, citations):
@@ -58,8 +73,28 @@ def _history_for_assistant(chat_history):
     return pairs
 
 
+def _queue_suggested_prompt(prompt: str) -> None:
+    st.session_state["pending_question"] = prompt
+
+
 if "chat_history" not in st.session_state:
     st.session_state.chat_history = []
+
+if not st.session_state.chat_history:
+    card_header("Try asking")
+    prompt_cols = st.columns(len(SUGGESTED_PROMPTS))
+    for col, prompt in zip(prompt_cols, SUGGESTED_PROMPTS):
+        with col:
+            with st.container(border=True):
+                st.markdown(f"<span class='pl-caption'>{prompt}</span>", unsafe_allow_html=True)
+                st.button(
+                    "Ask this",
+                    key=f"suggest_{prompt}",
+                    use_container_width=True,
+                    on_click=_queue_suggested_prompt,
+                    args=(prompt,),
+                )
+    st.markdown("<div style='margin-top:0.6rem;'></div>", unsafe_allow_html=True)
 
 for turn in st.session_state.chat_history:
     with st.chat_message(turn["role"]):
@@ -67,7 +102,8 @@ for turn in st.session_state.chat_history:
         if turn["role"] == "assistant":
             _render_tool_calls_and_citations(turn.get("tool_calls"), turn.get("citations"))
 
-question = st.chat_input("Ask a question about suppliers, spend, or SEC filings...")
+typed_question = st.chat_input("Ask a question about suppliers, spend, or SEC filings...")
+question = typed_question or st.session_state.pop("pending_question", None)
 
 if question:
     history_for_assistant = _history_for_assistant(st.session_state.chat_history)
@@ -88,7 +124,7 @@ if question:
             # own question stays visible, but no broken/empty assistant
             # turn is persisted into the conversation.
             logger.exception("AI assistant failed to answer a question")
-            st.error(
+            error_state(
                 "Something went wrong answering that question (the model provider may be "
                 "unreachable). Please try again."
             )

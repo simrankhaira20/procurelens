@@ -106,6 +106,61 @@ checklist: `460096b`. Hard deadline: 12 focused engineering days total.
 - [x] **Airflow DAG made portable**: removed the hardcoded `/Users/simrankhaira/...` path. Project root now resolves via `PROCURELENS_HOME` env var, falling back to deriving it from the DAG file's own location; task commands use the resolved venv's `python` directly (not `source activate`) with every path `shlex.quote()`-d. Documented the real constraint: a distributed Airflow executor needs the repo/venv/.env available on the worker, not just the scheduler. Airflow itself still NOT installed/run -- intentional, unchanged from the original Day 8 decision
 - [x] **29 new tests** (254 -> 283): 2 for the fiscal-year chart semantics, 12 for assistant correctness/history/resilience (including 1 new real-Ollama test), 11 for MCP protocol hardening (10 subprocess + 1 direct unit test for the one exception path that can't be triggered through real tool arguments), 4 for Airflow portability — full counts and categories in the completion report below
 
+### UI/UX redesign — presentation layer only, no backend/schema/metric changes
+- [x] New `dashboard/components/` package: `formatting.py` (currency/number/percentage/HHI/date formatters, Decimal-aware), `theme.py` (light/dark CSS-variable tokens + injection + toggle, dark is default), `typography.py`, `navigation.py` (`st.page_link`-based sidebar, Streamlit's own auto-nav hidden via CSS), `layout.py` (`page_shell()`), `metrics.py` (KPI cards), `cards.py` (headers/callouts/methodology disclosure/empty-error-loading states), `badges.py` (concentration + fact-class pills), `charts.py` (Plotly horizontal bar charts, switched from an initial Altair pass per explicit request), `tables.py`, `insights.py` ("what stands out" sentence templates over caller-supplied, already-queried values — never computes its own stats)
+- [x] All 5 pages redesigned to use the component library: `dashboard/app.py` (Home: KPI row, discovery cards, deterministic insights, methodology disclosure), `pages/1_executive_overview.py` (Market), `pages/2_supplier_intelligence.py` (tabbed Overview/Contracts/Financial Filings/Risk & Evidence, suggestion chips via `on_click` callback), `pages/3_document_intelligence.py`, `pages/4_ai_assistant.py` (suggested-prompt cards, same `on_click`-to-session_state pattern)
+- [x] Real bugs found and fixed via live browser verification (not just unit tests): `st.dataframe(height=None)` invalid in this Streamlit version (`tables.py` now omits the kwarg when unset); `st.session_state[key] = value` after a widget with that key already rendered this run raises `StreamlitAPIException` — fixed by moving the write into a button `on_click` callback (runs before the widget is instantiated); `formatting._is_finite_number()` rejected `decimal.Decimal` (psycopg's native NUMERIC type), silently placeholdering every value from `get_supplier_contracts()` — fixed and regression-tested; dark theme initially left `st.chat_message()` bubbles and plain `st.button()` elements with Streamlit's default light-mode colors (invisible/low-contrast text) — fixed with explicit `stChatMessage`/`stButton` CSS overrides in `theme.py`
+- [x] `requirements.txt`: added `plotly>=5.18` (charts), dropped the earlier `altair` pin (no longer imported anywhere)
+- [x] New tests: `tests/test_dashboard_formatting.py` (37 cases incl. Decimal handling), `tests/test_dashboard_theme.py` (token selection + toggle); full suite **320/320 passing**, re-run after every change in this phase
+- [x] Verified live in both themes via the browser preview: Home, Market, Suppliers (all 4 tabs), Documents (real semantic search), Assistant (real Ollama round-trip with tool calls + citations) — dataset-scope caveats, award-date chart title/caveat, and metric definitions all confirmed unchanged from pre-redesign behavior
+
+### Public-release security, privacy & repository hardening pass
+- [x] **Secrets audit**: scanned with `gitleaks` across full git history (`--log-opts="--all"`,
+  all refs) and the working tree (including gitignored/untracked files). **No real secrets
+  found.** The only credential-shaped strings anywhere are the placeholder values in
+  `.env.example` and `docker-compose.yml`'s local dev defaults.
+- [x] **`.gitignore` rewritten**: scoped `.env.*` + `!.env.example` negation (previously only
+  `.env` was blocked), narrowly-scoped DB-dump patterns (`*.dump`, `*.sqlite*`, `*.db`,
+  `pgdata/`) that deliberately avoid any blanket `*.sql` (which would've hidden the real tracked
+  `db/schema.sql`), Streamlit's own local secrets/credentials files, IDE/OS/tool-local files.
+  Verified via `git check-ignore -v` that `.env.example`/`db/schema.sql` stay tracked and `.env`
+  is correctly ignored.
+- [x] **`dashboard/db.py` connection-failure sanitization**: confirmed empirically (real bad-
+  password connection attempt) that psycopg's `OperationalError` message includes host/user/
+  port but not the password or full DSN — still a connection detail a public-facing page
+  shouldn't surface, so the real exception is now logged locally only and a sanitized,
+  actionable `RuntimeError` propagates to the UI instead. New tests:
+  `tests/test_dashboard_db.py` (2 cases, monkeypatching `psycopg.connect`).
+- [x] **Error-handling made consistent across all 5 dashboard pages** (previously only
+  `3_document_intelligence.py` and `4_ai_assistant.py` had it): `dashboard/app.py` and
+  `pages/1_executive_overview.py` and `pages/2_supplier_intelligence.py` now also catch
+  unexpected exceptions, log the real detail to stderr only, and show a sanitized
+  `error_state(...)` message instead of a raw traceback. `2_supplier_intelligence.py`'s four
+  tabs were each extracted into a standalone render function so a failure in one tab can't take
+  down the others. All three pages live-verified in-browser post-refactor (Home, Market
+  Overview, Supplier Intelligence incl. the ambiguous-"CACI" and exact-match CACI, INC. -
+  FEDERAL paths across Overview/Contracts tabs) with no new console or server errors.
+- [x] **MCP server, connectors, config, and pipeline CLI scripts reviewed** — confirmed clean:
+  no hardcoded secrets, stdout stays protocol-only on the MCP server, SEC EDGAR User-Agent
+  handling doesn't log anything sensitive, `config/settings.py` fails fast with clear
+  (non-leaking) errors.
+- [x] **README rewritten for public-release accuracy** (was stale: claimed Ollama wasn't
+  installed when it had been run live since Day 6, cited 283 tests, described only 4 dashboard
+  pages). Added: an accurate `Environment variables` reference table, a `Dashboard` section
+  (previously the whole UI/UX redesign had no README coverage at all), `Running the MCP server`
+  and `Airflow integration` sections (previously missing entirely), a consolidated `Security
+  and configuration` section, and a consolidated `Known limitations` section pulling together
+  caveats that were previously scattered across the file.
+- [x] **Global traceback suppression**: confirmed Streamlit 1.50's `client.showErrorDetails`
+  defaults to `"full"` — any uncaught exception anywhere in the app renders a complete Python
+  traceback (file paths, line numbers, raw exception text) directly in the browser, regardless
+  of any page's own try/except. Added `.streamlit/config.toml` setting it to `"none"` as a
+  global backstop. Also closed the two remaining unguarded `get_connection()` call sites
+  (`pages/3_document_intelligence.py`, `pages/4_ai_assistant.py`) for defense in depth, matching
+  the pattern already used on the other 3 pages. Live-verified all 5 pages still render
+  correctly after the restart needed to pick up the new config.
+- [x] **322/322 tests passing** (up from 320 — +2 for `dashboard/db.py`'s sanitization).
+
 ## ⏳ Not done yet
 
 ### Day 10 — Docs, demo, decisions
@@ -127,6 +182,6 @@ checklist: `460096b`. Hard deadline: 12 focused engineering days total.
 cd ~/ai-market-intelligence
 docker compose up -d                          # bring Postgres back up
 source .venv/bin/activate
-pytest -q                                      # should show 283 passed
+pytest -q                                      # should show 322 passed
 git log --oneline -10                          # recent history
 ```

@@ -1,0 +1,7 @@
+# Streamlit defaults client.showErrorDetails to "full", which renders a
+# complete Python traceback (file paths, line numbers, the raw exception
+# message) in the browser for ANY uncaught exception, anywhere in the app --
+# a backstop that matters independently of each page's own try/except
+# handling. "none" is the right default for a public-facing deployment.
+[client]
+showErrorDetails = "none"

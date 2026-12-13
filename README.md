@@ -14,6 +14,10 @@ UI/UX redesign pass and a public-release security/privacy hardening pass. See "S
 for exactly what's implemented, tested, or still to come — nothing in this README describes
 functionality that hasn't actually been built and run.
 
+**→ [Read the case study](CASE_STUDY.md)** for the engineering story behind this build: real
+problems hit and how they were solved, AI/architecture design choices, and an honest
+limitations section.
+
 ## Why this vertical
 
 The demo data slice is federal IT & professional services procurement (NAICS 541512, 541330,
@@ -25,28 +29,11 @@ entity-resolution system.
 
 ## Architecture
 
-```
-USAspending API ──┐
-                   ├──> connectors/ ──> raw_records (Postgres, JSONB, append-only)
-SEC EDGAR     ─────┘                         │
-                                              v
-                                   suppliers / agencies / contracts
-                                   documents / document_chunks (pgvector) / extracted_facts
-                                              │
-                                              v
-                              service/  (the only place SQL/retrieval logic lives)
-                                   │                    │
-                                   v                    v
-                             Streamlit dashboard   AI assistant (tool-calling loop)
-                                                         │
-                                                 LLMProvider interface
-                                                   │              │
-                                            OllamaProvider   ClaudeProvider
-                                            (default,          (optional,
-                                             zero-cost)          ANTHROPIC_API_KEY)
-                                                         │
-                                           (optional) MCP server, same service/ functions
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/architecture-light.svg">
+  <img src="docs/architecture-dark.svg" alt="ProcureLens system architecture: USAspending and SEC EDGAR feed connectors/, which write append-only raw_records; that becomes the structured model (suppliers/agencies/contracts, documents/document_chunks/extracted_facts); service/ sits on top as the single source of truth for every query, consumed by the Streamlit dashboard, the AI assistant, and the optional MCP server; the AI assistant talks to an LLMProvider interface backed by OllamaProvider (default, zero-cost) or ClaudeProvider (optional).">
+</picture>
 
 One Postgres schema, one shared Python service layer underneath every surface (dashboard,
 assistant, and the optional MCP server) so a metric is defined once and reused, never
@@ -70,7 +57,7 @@ schedule is tight) · 🗺️ architecturally supported, not built for the MVP
 | 8 | 🧩 MCP server (5 tools, real JSON-RPC over stdio) + Airflow DAG (code only, Airflow not installed) | ✅ |
 | 9 | Testing & fixes, consolidated quality pass | ✅ 283/283 tests passing, all 4 dashboard pages + MCP server + a real-Ollama conversational follow-up live-verified |
 | — | UI/UX redesign — component library, all 5 dashboard pages, Plotly charts, dark theme default | ✅ 320/320 tests passing, live-verified in both themes |
-| — | Public-release security, privacy & repository hardening pass | ✅ secrets audit (gitleaks, none found), sanitized error handling on all 5 pages, `.gitignore` hardening, docs accuracy pass, 322/322 tests passing |
+| — | Public-release security, privacy & repository hardening pass | ✅ secrets audit (gitleaks, none found), sanitized error handling on all 5 pages, `.gitignore` hardening, a fixed stored-XSS vector, docs accuracy pass, 328/328 tests passing |
 | 10 | Screenshots, demo recording, final docs polish | ⏳ |
 
 Not implemented in the MVP, by design (see architecture review for rationale): SAM.gov
@@ -396,6 +383,12 @@ the same GD 10-K).
 - **SEC filing text passed to the LLM is treated as untrusted evidence, not instructions** — an
   explicit system-prompt instruction defends against basic prompt injection via retrieved
   document text.
+- **Database-derived text is HTML-escaped before display.** The Supplier Intelligence page
+  renders a supplier's canonical name and UEI (both ultimately sourced from USAspending's own
+  free-text fields, never sanitized at ingestion) through `dashboard/components/cards.py`'s
+  `escaped_identity_block()`, which escapes both values before interpolating them into HTML —
+  a value containing markup renders as literal text, never executes. Regression-tested in
+  `tests/test_dashboard_cards.py`.
 - **If you fork or extend this project**: rotate any credential before reusing it in a context
   beyond local development, and don't reuse the `.env.example` Postgres password anywhere real
   — it's a placeholder, not a secret, but it's also not meant for production use as-is.
@@ -458,7 +451,7 @@ mcp_server/                (optional) hand-rolled MCP stdio server, all 5 servic
                          this project is 3.9 throughout, see mcp_server/server.py)
 airflow/dags/                (optional) one DAG wrapping the pipeline/ CLI scripts --
                          code only, Airflow itself isn't installed (see that file's docstring)
-tests/                     322 tests covering connectors, pipeline, service layer, dashboard
+tests/                     328 tests covering connectors, pipeline, service layer, dashboard
                          components, MCP server (real subprocess), and Airflow DAG structure
 ```
 

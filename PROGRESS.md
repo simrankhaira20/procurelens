@@ -161,12 +161,33 @@ checklist: `460096b`. Hard deadline: 12 focused engineering days total.
   correctly after the restart needed to pick up the new config.
 - [x] **322/322 tests passing** (up from 320 — +2 for `dashboard/db.py`'s sanitization).
 
+### Follow-up hardening pass (post-review)
+- [x] **Fixed a stored-XSS vector**: `2_supplier_intelligence.py` interpolated a supplier's
+  canonical name and UEI (database-derived, ultimately from USAspending's own free-text fields,
+  never sanitized at ingestion) directly into raw HTML passed to `st.markdown(...,
+  unsafe_allow_html=True)`. Extracted `escaped_identity_block()` into
+  `dashboard/components/cards.py`, which `html.escape()`s both values before interpolation.
+  6 new regression tests (`tests/test_dashboard_cards.py`) cover `<script>`, `<img onerror>`,
+  `<svg onload>`, and combined payloads.
+- [x] **Corrected `dashboard/db.py`'s docstring**: `st.cache_resource` is a process-wide
+  singleton shared across ALL sessions, not "one connection per browser session" as previously
+  (incorrectly) documented. Documented the real limitation — not safe for concurrent multi-user
+  traffic without a connection pool — without changing the connection-handling code itself.
+- [x] **Closed the last two unguarded `get_connection()` call sites**
+  (`pages/1_executive_overview.py`, `pages/2_supplier_intelligence.py`) — now wrapped in the
+  same sanitized error boundary as the other 3 pages.
+- [x] **UX**: collapsed the supplier table on Market Overview into a "Show supplier table"
+  expander under the chart, per feedback that the table duplicated the chart and read as
+  overkill.
+- [x] **328/328 tests passing** (up from 322 — +6 for the XSS regression tests).
+
 ## ⏳ Not done yet
 
 ### Day 10 — Docs, demo, decisions
 - [ ] Screenshots, demo script, screen recording
 - [ ] **Revisit hosting decision** (deferred earlier): Streamlit Community Cloud + Neon (free managed Postgres) + Claude for that instance only, vs. repo + recording only — Ollama can't run on free hosts either way
-- [ ] Final README pass
+- [x] Final README pass — rewritten for accuracy, architecture diagrams added (`docs/architecture-{dark,light}.svg`)
+- [x] Portfolio case study (`CASE_STUDY.md`) — problem, architecture, engineering retrospective, known limitations
 
 ## Known, documented, intentionally-not-fixed issues (don't re-discover these — read first)
 
@@ -182,6 +203,6 @@ checklist: `460096b`. Hard deadline: 12 focused engineering days total.
 cd ~/ai-market-intelligence
 docker compose up -d                          # bring Postgres back up
 source .venv/bin/activate
-pytest -q                                      # should show 322 passed
+pytest -q                                      # should show 328 passed
 git log --oneline -10                          # recent history
 ```

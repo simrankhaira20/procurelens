@@ -59,7 +59,7 @@ schedule is tight) · 🗺️ architecturally supported, not built for the MVP
 | 9 | Testing & fixes, consolidated quality pass | ✅ 283/283 tests passing, all 4 dashboard pages + MCP server + a real-Ollama conversational follow-up live-verified |
 | — | UI/UX redesign — component library, all 5 dashboard pages, Plotly charts, dark theme default | ✅ 320/320 tests passing, live-verified in both themes |
 | — | Public-release security, privacy & repository hardening pass | ✅ secrets audit (gitleaks, none found), sanitized error handling on all 5 pages, `.gitignore` hardening, a fixed stored-XSS vector, docs accuracy pass, 328/328 tests passing |
-| — | Visual-polish pass — gold/teal "city at night" palette + Fraunces/Inter typography, page-shell spacing fixes, Document Intelligence tabbed restructure, a standalone Project Report slide deck (`docs/ProcureLens_Project_Report.pdf`) | ✅ fixed a real Streamlit metric-truncation bug, themed `st.info`/`st.warning`/`st.error` to match the palette, fixed KPI-label terminology drift between pages; 325/328 tests passing (3 require a live Ollama model, excluded by default) |
+| — | Visual-polish pass — gold/teal "city at night" palette + Fraunces/Inter typography, page-shell spacing fixes, Document Intelligence tabbed restructure, a standalone 3-page Project Report one-pager (`docs/ProcureLens_Project_Report.pdf`) | ✅ fixed a real Streamlit metric-truncation bug, themed `st.info`/`st.warning`/`st.error` to match the palette, fixed KPI-label terminology drift between pages; 325/328 tests passing (3 require a live Ollama model, excluded by default) |
 | 10 | Screenshots, demo recording, final docs polish | ⏳ |
 
 Not implemented in the MVP, by design (see architecture review for rationale): SAM.gov
@@ -201,9 +201,9 @@ streamlit run dashboard/app.py
 ```
 
 **[`docs/ProcureLens_Project_Report.pdf`](docs/ProcureLens_Project_Report.pdf)** is a standalone,
-8-slide companion deck (problem, architecture, data flow, stack, engineering decisions, testing,
-limitations) — built to tab over to during a screen recording rather than living as another
-dashboard page, and short enough that each slide reads in the time it's on screen.
+3-page portrait one-pager — capability summary, architecture/stack, and real dashboard
+screenshots — built as a portfolio attachment rather than another dashboard page: no slide
+transitions to narrate, just a document that reads in under a minute on its own.
 
 ## Local setup
 
@@ -464,7 +464,7 @@ mcp_server/                (optional) hand-rolled MCP stdio server, all 5 servic
 airflow/dags/                (optional) one DAG wrapping the pipeline/ CLI scripts --
                          code only, Airflow itself isn't installed (see that file's docstring)
 docs/                        architecture-{dark,light}.svg (this README's diagram) and
-                         ProcureLens_Project_Report.pdf (standalone screen-recording deck)
+                         ProcureLens_Project_Report.pdf (standalone 3-page portfolio one-pager)
 tests/                     328 tests covering connectors, pipeline, service layer, dashboard
                          components, MCP server (real subprocess), and Airflow DAG structure
 ```

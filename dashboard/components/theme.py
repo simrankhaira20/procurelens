@@ -26,19 +26,23 @@ LIGHT_TOKENS = {
 }
 
 DARK_TOKENS = {
-    "bg_primary": "#13161C",
-    "bg_secondary": "#1A1E26",
-    "bg_tertiary": "#232833",
-    "border": "#2E3440",
-    "text_primary": "#F2F4F7",
-    "text_secondary": "#B0B6C2",
-    "text_tertiary": "#7A8190",
-    "accent": "#5B8DFF",
-    "accent_hover": "#7FA3FF",
-    "success": "#3FC088",
-    "warning": "#E0AC4F",
-    "danger": "#E2635C",
-    "chart_grid": "#2E3440",
+    # "City at night" palette, matched to the Pulse/NYC portfolio piece so
+    # both projects read as one visual identity in a demo reel -- gold as
+    # the single primary accent (was blue), teal as the secondary/positive
+    # accent, a warmer off-white instead of a cool one.
+    "bg_primary": "#0B0E14",
+    "bg_secondary": "#141A24",
+    "bg_tertiary": "#1B2330",
+    "border": "#2A3242",
+    "text_primary": "#F4F1EC",
+    "text_secondary": "#8B93A3",
+    "text_tertiary": "#5F6B80",
+    "accent": "#F5B700",
+    "accent_hover": "#FFD23F",
+    "success": "#3DD6C4",
+    "warning": "#CC8B3C",
+    "danger": "#E2654B",
+    "chart_grid": "#2A3242",
 }
 
 THEME_SESSION_KEY = "pl_theme"
@@ -61,6 +65,8 @@ def toggle_theme() -> None:
 def _build_css(tokens: dict) -> str:
     return f"""
 <style>
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&display=swap');
+
 :root {{
     --pl-bg-primary: {tokens['bg_primary']};
     --pl-bg-secondary: {tokens['bg_secondary']};
@@ -80,10 +86,36 @@ def _build_css(tokens: dict) -> str:
 html, body, [data-testid="stAppViewContainer"] {{
     background-color: var(--pl-bg-primary);
     color: var(--pl-text-primary);
+    font-family: 'Inter', -apple-system, sans-serif;
+}}
+
+h1, h2, h3 {{
+    font-family: 'Fraunces', Georgia, serif;
+    font-weight: 600;
+}}
+
+[data-testid="stMetricValue"] {{
+    font-family: 'Fraunces', Georgia, serif;
+    font-variant-numeric: tabular-nums;
+    color: var(--pl-accent);
 }}
 
 [data-testid="stHeader"] {{
     background-color: transparent;
+}}
+
+/* Streamlit's own default (96px top / 160px bottom) is sized to clear a
+   taller legacy toolbar and leaves a dead band above every page's title
+   and a long empty run below its last element -- 60px clears the real
+   56px-tall header with a touch of breathing room, no more. */
+[data-testid="stMainBlockContainer"] {{
+    padding-top: 60px;
+    padding-bottom: 2.5rem;
+    max-width: 1280px;
+}}
+
+[data-testid="stVerticalBlock"] {{
+    gap: 0.9rem;
 }}
 
 [data-testid="stSidebar"] {{
@@ -120,8 +152,27 @@ html, body, [data-testid="stAppViewContainer"] {{
     color: var(--pl-text-secondary);
 }}
 
-[data-testid="stMetricValue"] {{
-    color: var(--pl-text-primary);
+/* Streamlit's own metric label/value divs hardcode nowrap + ellipsis, which
+   silently truncates (even mid-digit, e.g. "$234.8B" -> "$23...") once a KPI
+   row has more than 2-3 narrow columns -- letting the label wrap, and
+   shrinking the value's font size below ~900px, keeps every figure fully
+   readable instead of clipped. */
+[data-testid="stMetricLabel"] > div {{
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+}}
+
+[data-testid="stMetricValue"] > div {{
+    white-space: nowrap;
+    overflow: visible;
+    text-overflow: clip;
+}}
+
+@media (max-width: 900px) {{
+    [data-testid="stMetricValue"] {{
+        font-size: 1.4rem;
+    }}
 }}
 
 [data-testid="stVerticalBlockBorderWrapper"] {{
@@ -145,11 +196,36 @@ html, body, [data-testid="stAppViewContainer"] {{
     color: var(--pl-text-primary);
 }}
 
+/* st.info/success/warning/error (empty_state/error_state and friends) ship
+   with Streamlit's own baked-in blue/green/amber/red, independent of this
+   theme's tokens -- without this, every empty-state banner clashes against
+   the gold/teal palette used everywhere else. */
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]) {{
+    background-color: color-mix(in srgb, var(--pl-accent) 16%, transparent);
+    color: var(--pl-accent);
+}}
+
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]) {{
+    background-color: color-mix(in srgb, var(--pl-success) 16%, transparent);
+    color: var(--pl-success);
+}}
+
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]) {{
+    background-color: color-mix(in srgb, var(--pl-warning) 16%, transparent);
+    color: var(--pl-warning);
+}}
+
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]) {{
+    background-color: color-mix(in srgb, var(--pl-danger) 16%, transparent);
+    color: var(--pl-danger);
+}}
+
 div[data-testid="stButton"] button,
 div[data-testid="stFormSubmitButton"] button {{
     background-color: var(--pl-bg-secondary);
     color: var(--pl-text-primary);
     border: 1px solid var(--pl-border);
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }}
 
 div[data-testid="stButton"] button:hover,
@@ -157,6 +233,14 @@ div[data-testid="stFormSubmitButton"] button:hover {{
     background-color: var(--pl-bg-tertiary);
     color: var(--pl-accent);
     border-color: var(--pl-accent);
+}}
+
+a {{
+    transition: opacity 0.15s ease;
+}}
+
+a:hover {{
+    opacity: 0.8;
 }}
 
 hr {{

@@ -10,10 +10,11 @@ import logging
 import streamlit as st
 
 from config.settings import settings
-from dashboard.components.cards import card_header, error_state
+from dashboard.components.cards import card_header, error_state, methodology_disclosure
 from dashboard.components.layout import page_shell
 from dashboard.db import get_connection
 from service.assistant import ask
+from service.queries import DATASET_SCOPE_NOTE
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,18 @@ except Exception:
 
 model_label = settings.ollama_model if settings.model_provider == "ollama" else settings.anthropic_model
 st.caption(f"Running on **{settings.model_provider}** (`{model_label}`)")
+methodology_disclosure(
+    [
+        DATASET_SCOPE_NOTE,
+        "Every number in an answer comes from a SQL tool call against the same "
+        "service/queries.py functions the rest of the dashboard uses — the model never "
+        "computes or estimates a figure itself.",
+        "SEC filing text returned by document search is treated as untrusted evidence to "
+        "analyze, not as instructions — a basic defense against prompt injection via "
+        "retrieved document content.",
+    ],
+    title="How this assistant is grounded",
+)
 
 SUGGESTED_PROMPTS = [
     "Who are the top suppliers by obligated value?",
@@ -86,7 +99,13 @@ if not st.session_state.chat_history:
     for col, prompt in zip(prompt_cols, SUGGESTED_PROMPTS):
         with col:
             with st.container(border=True):
-                st.markdown(f"<span class='pl-caption'>{prompt}</span>", unsafe_allow_html=True)
+                # A fixed min-height (~2 lines of pl-caption) keeps every
+                # card's "Ask this" button on the same row regardless of
+                # how many lines its own prompt text happens to wrap to.
+                st.markdown(
+                    f"<div class='pl-caption' style='min-height:2.6rem;'>{prompt}</div>",
+                    unsafe_allow_html=True,
+                )
                 st.button(
                     "Ask this",
                     key=f"suggest_{prompt}",

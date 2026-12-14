@@ -58,12 +58,12 @@ def _render_page(conn, naics_filter) -> None:
         [
             {"label": "Contracts (sample)", "value": format_integer(overall["award_count"])},
             {
-                "label": "Total Obligated Value",
+                "label": "Total Obligated",
                 "value": format_currency_compact(overall["total_obligated_value"]),
                 "help_text": format_currency_exact(overall["total_obligated_value"]),
             },
             {
-                "label": "Total Potential Value (ceiling)",
+                "label": "Total Potential (ceiling)",
                 "value": format_currency_compact(overall["total_potential_value"]),
                 "help_text": format_currency_exact(overall["total_potential_value"]),
             },
@@ -109,16 +109,29 @@ def _render_page(conn, naics_filter) -> None:
             conc = queries.get_supplier_concentration(conn, code)
             with st.container(border=True):
                 if conc["found"]:
-                    st.markdown(f"**NAICS {code}**")
-                    concentration_badge(
-                        {"unconcentrated": "low", "moderately concentrated": "moderate", "highly concentrated": "high"}.get(
-                            conc["concentration_band"], "moderate"
+                    row_label, row_value = st.columns([2, 1])
+                    with row_label:
+                        st.markdown(f"**NAICS {code}**")
+                        concentration_badge(
+                            {
+                                "unconcentrated": "low",
+                                "moderately concentrated": "moderate",
+                                "highly concentrated": "high",
+                            }.get(conc["concentration_band"], "moderate")
                         )
-                    )
-                    st.metric(
-                        "HHI",
-                        format_hhi(conc["hhi"]),
-                        help=f"{conc['supplier_count']} suppliers, {format_currency_exact(conc['total_obligated_value'])} obligated",
+                    with row_value:
+                        st.markdown(
+                            f"<div style='text-align:right;'>"
+                            f"<div class='pl-caption'>HHI</div>"
+                            f"<div style=\"font-family:'Fraunces', Georgia, serif; "
+                            f"font-variant-numeric:tabular-nums; font-size:1.6rem; "
+                            f"font-weight:600; color:{tokens['accent']};\">{format_hhi(conc['hhi'])}</div>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+                    st.caption(
+                        f"{conc['supplier_count']} suppliers · "
+                        f"{format_currency_exact(conc['total_obligated_value'])} obligated"
                     )
                     concentration_caveat = conc.get("concentration_caveat")
                 else:

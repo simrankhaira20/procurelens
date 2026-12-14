@@ -36,8 +36,8 @@ def render_sidebar(active: str) -> None:
     tokens = get_tokens()
     with st.sidebar:
         st.markdown(
-            f"<div style='font-weight:700; font-size:1.15rem; "
-            f"color:{tokens['text_primary']}; margin-bottom:0.3rem;'>"
+            f"<div style=\"font-family:'Fraunces', Georgia, serif; font-weight:600; "
+            f"font-size:1.25rem; color:{tokens['text_primary']}; margin-bottom:0.3rem;\">"
             f"ProcureLens</div>",
             unsafe_allow_html=True,
         )

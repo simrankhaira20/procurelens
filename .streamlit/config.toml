@@ -5,3 +5,14 @@
 # handling. "none" is the right default for a public-facing deployment.
 [client]
 showErrorDetails = "none"
+
+# Without this, Streamlit's native widgets (tab underlines, focus rings,
+# checkboxes, sliders) fall back to its baked-in default red (#FF4B4B),
+# which clashes with the dashboard's own dark/gold theme in theme.py --
+# this mirrors those same tokens so native and custom-CSS elements match.
+[theme]
+base = "dark"
+primaryColor = "#F5B700"
+backgroundColor = "#0B0E14"
+secondaryBackgroundColor = "#141A24"
+textColor = "#F4F1EC"

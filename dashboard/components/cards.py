@@ -72,7 +72,3 @@ def empty_state(message: str, icon: str = ":material/search_off:") -> None:
 
 def error_state(message: str, icon: str = ":material/error:") -> None:
     st.error(message, icon=icon)
-
-
-def loading_state(message: str = "Loading...") -> None:
-    st.caption(message)

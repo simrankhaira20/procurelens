@@ -10,9 +10,10 @@ is swappable — a local Ollama model by default, Anthropic Claude as an optiona
 whole project runs and demos with zero API spend.
 
 Portfolio project. Core build was a focused 8-10 day effort (hard cap 12 days), followed by a
-UI/UX redesign pass and a public-release security/privacy hardening pass. See "Status" below
-for exactly what's implemented, tested, or still to come — nothing in this README describes
-functionality that hasn't actually been built and run.
+UI/UX redesign pass, a public-release security/privacy hardening pass, and a later visual-polish
+pass (gold/teal "city at night" palette, Fraunces + Inter typography, layout and theming fixes).
+See "Status" below for exactly what's implemented, tested, or still to come — nothing in this
+README describes functionality that hasn't actually been built and run.
 
 **→ [Read the case study](CASE_STUDY.md)** for the engineering story behind this build: real
 problems hit and how they were solved, AI/architecture design choices, and an honest
@@ -58,6 +59,7 @@ schedule is tight) · 🗺️ architecturally supported, not built for the MVP
 | 9 | Testing & fixes, consolidated quality pass | ✅ 283/283 tests passing, all 4 dashboard pages + MCP server + a real-Ollama conversational follow-up live-verified |
 | — | UI/UX redesign — component library, all 5 dashboard pages, Plotly charts, dark theme default | ✅ 320/320 tests passing, live-verified in both themes |
 | — | Public-release security, privacy & repository hardening pass | ✅ secrets audit (gitleaks, none found), sanitized error handling on all 5 pages, `.gitignore` hardening, a fixed stored-XSS vector, docs accuracy pass, 328/328 tests passing |
+| — | Visual-polish pass — gold/teal "city at night" palette + Fraunces/Inter typography, page-shell spacing fixes, Document Intelligence tabbed restructure, a standalone Project Report slide deck (`docs/ProcureLens_Project_Report.pdf`) | ✅ fixed a real Streamlit metric-truncation bug, themed `st.info`/`st.warning`/`st.error` to match the palette, fixed KPI-label terminology drift between pages; 325/328 tests passing (3 require a live Ollama model, excluded by default) |
 | 10 | Screenshots, demo recording, final docs polish | ⏳ |
 
 Not implemented in the MVP, by design (see architecture review for rationale): SAM.gov
@@ -179,19 +181,29 @@ visual language and number formatting are defined once, not reimplemented per pa
   concentration, and the award-date trend chart.
 - **Supplier Intelligence** (`pages/2_supplier_intelligence.py`) — search a supplier by name,
   tabbed Overview / Contracts / Financial Filings / Risk & Evidence view.
-- **Document Intelligence** (`pages/3_document_intelligence.py`) — semantic search over SEC
-  filing text, with an extracted-facts inspector per document.
+- **Document Intelligence** (`pages/3_document_intelligence.py`) — two tabs: semantic search over
+  SEC filing text, and an extracted-facts inspector per document.
 - **AI Business Assistant** (`pages/4_ai_assistant.py`) — chat UI over the tool-calling loop,
   showing which provider/model answered and which tools it called.
 
-Charts are Plotly (horizontal bar charts, themed to match light/dark mode); the theme defaults
-to dark and is user-togglable per session via `st.session_state`. Every number shown goes
-through `dashboard/components/formatting.py`, which handles `decimal.Decimal` (psycopg's native
-type for Postgres `NUMERIC` columns) correctly rather than rendering a placeholder. Run it with:
+Visual language is a dark, editorial "city at night" palette — gold primary accent, teal
+secondary accent, Fraunces for headings/KPI values paired with Inter for body text — applied
+through CSS variables injected once in `dashboard/components/theme.py`, including Streamlit's
+own native alert/metric styling (not just custom markup), so the whole app reads as one
+consistent surface rather than themed custom components next to unthemed default ones. Charts
+are Plotly (horizontal bar charts, themed to match light/dark mode); the theme defaults to dark
+and is user-togglable per session via `st.session_state`. Every number shown goes through
+`dashboard/components/formatting.py`, which handles `decimal.Decimal` (psycopg's native type for
+Postgres `NUMERIC` columns) correctly rather than rendering a placeholder. Run it with:
 
 ```bash
 streamlit run dashboard/app.py
 ```
+
+**[`docs/ProcureLens_Project_Report.pdf`](docs/ProcureLens_Project_Report.pdf)** is a standalone,
+8-slide companion deck (problem, architecture, data flow, stack, engineering decisions, testing,
+limitations) — built to tab over to during a screen recording rather than living as another
+dashboard page, and short enough that each slide reads in the time it's on screen.
 
 ## Local setup
 
@@ -451,6 +463,8 @@ mcp_server/                (optional) hand-rolled MCP stdio server, all 5 servic
                          this project is 3.9 throughout, see mcp_server/server.py)
 airflow/dags/                (optional) one DAG wrapping the pipeline/ CLI scripts --
                          code only, Airflow itself isn't installed (see that file's docstring)
+docs/                        architecture-{dark,light}.svg (this README's diagram) and
+                         ProcureLens_Project_Report.pdf (standalone screen-recording deck)
 tests/                     328 tests covering connectors, pipeline, service layer, dashboard
                          components, MCP server (real subprocess), and Airflow DAG structure
 ```

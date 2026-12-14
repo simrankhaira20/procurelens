@@ -121,6 +121,18 @@ to exclude such suppliers entirely from both the numerator and denominator (and 
 category entirely if every supplier within it nets non-positive) was a judgment call I made
 explicit in both the code and the documentation, rather than silently picking a convention.
 
+**A framework's own default styling can quietly undo a theme.** During a later visual-polish
+pass, KPI values were truncating mid-digit at moderate browser widths — `$234.8B` rendering as
+`$23...`. The custom CSS was correct; the bug was that Streamlit's own internal metric markup
+hardcodes `white-space: nowrap; text-overflow: ellipsis` on the label and value, independent of
+whether the text actually fits. The same pass found every `st.info`/`st.warning`/`st.error`
+banner still rendering in Streamlit's baked-in blue/red, because no CSS had ever targeted
+`stAlertContainer` — a themed custom component sitting right next to an unthemed native one read
+as inconsistent even though neither was individually "wrong." Both are the same lesson: theming
+a Streamlit app means overriding the framework's own internal styling on its own elements, not
+only adding new custom markup around it — a stale screenshot from six months in doesn't
+necessarily mean the live app still looks like that.
+
 ## AI design choices
 
 The whole AI layer runs on a local Ollama model (`qwen3:8b`) by default — genuinely zero API
